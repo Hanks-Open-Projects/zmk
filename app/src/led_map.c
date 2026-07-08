@@ -851,9 +851,15 @@ static void render_indicator_leds(void) {
          * Not connected: flick until idle timeout.
          * Suppressed while the per-key profile overlay is showing (redundant).
          * The solid window matches the overlay's green window so the LED does
-         * not pop back on after the overlay's flashes end. */
+         * not pop back on after the overlay's flashes end.
+         * bt_changed_at is only ever set on a non-split keyboard or the split
+         * central (the BLE-profile handler is host-state gated), so on a
+         * peripheral this block is inert and the central-only endpoint lookup
+         * must be compiled out. */
         if (indicator_cache.bt_changed_at > 0 &&
+#if LED_MAP_HAS_HOST_STATE
             zmk_endpoint_get_selected().transport != ZMK_TRANSPORT_USB &&
+#endif
             !bt_profile_overlay_active()) {
             /* Per-profile palette: blue, green, red, yellow, magenta.
              * One entry per profile (ZMK_BLE_PROFILE_COUNT = 5 here). */

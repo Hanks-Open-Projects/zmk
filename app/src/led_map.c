@@ -223,7 +223,9 @@ static struct {
  * Blue flashing = open (never bonded, free to pair a new device); green
  * 3 flashes = just connected. Live BLE state is queried at render time; the
  * only cached state is the end of the green "just connected" window. */
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
 static int64_t bt_overlay_green_until;
+#endif
 
 /* --- HSB to RGB conversion --- */
 
@@ -630,7 +632,9 @@ static void render_per_key_leds(void) {
  * (only after a profile change, not on USB) but deliberately NOT on the
  * per-key/indicator toggles: BLE status lights up even on a dark board. */
 static bool bt_profile_overlay_active(void) {
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+    /* BLE profile / endpoint state only exists where the host connection
+     * lives (non-split keyboard or split central). */
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
     if (indicator_cache.bt_changed_at <= 0 ||
         zmk_endpoint_get_selected().transport == ZMK_TRANSPORT_USB) {
         return false;
@@ -653,7 +657,7 @@ static bool bt_profile_overlay_active(void) {
  * Only the active profile's key is shown. Profile index maps directly to key
  * position (0 = leftmost top-row key). */
 static void render_bt_profile_overlay(void) {
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
     if (!bt_profile_overlay_active()) {
         return; /* no status to show; per-key effect runs normally */
     }
@@ -693,10 +697,19 @@ static void render_bt_profile_overlay(void) {
 /* True when a host lock indicator (HID_INDICATOR_* mask) is on for the
  * current endpoint. Lock states only mean something while that host is
  * connected: a BLE host that went away would otherwise leave its last
- * state lit indefinitely. */
+ * state lit indefinitely. On a split peripheral the central relays the
+ * host's indicators and connection state isn't available here, so the
+ * relayed state is shown as-is. */
 static inline bool lock_indicator_on(uint8_t mask) {
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
-    return (indicator_cache.hid_indicators & mask) && zmk_endpoint_is_connected();
+    if (!(indicator_cache.hid_indicators & mask)) {
+        return false;
+    }
+#if LED_MAP_HAS_HOST_STATE
+    return zmk_endpoint_is_connected();
+#else
+    return true;
+#endif
 #else
     return false;
 #endif

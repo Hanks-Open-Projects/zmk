@@ -45,6 +45,7 @@ static const struct device *const ext_power_dev = DEVICE_DT_GET(DT_INST(0, zmk_e
 #include <zmk/endpoints.h>
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/usb_conn_state_changed.h>
+#include <zmk/events/battery_state_changed.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -975,6 +976,44 @@ static void led_map_check_timer(void) {
 
 /* --- Event listeners --- */
 
+#if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
+/* Automatic low-battery warning: trigger the battery display when the state
+ * of charge drops to the threshold, re-warn after each further 5% drop, and
+ * re-arm once charging / back above the threshold.
+ *
+ * State of charge is derived from battery voltage, which sags transiently
+ * under LED/radio load bursts (a BLE reconnect plus a bright reactive flash
+ * can dip the reading by 10-20%). A single low reading therefore only
+ * schedules a confirmation for after the next battery sample; the warning
+ * flicks only if the reading is still low then. A recovery event cancels
+ * the pending confirmation. */
+static uint8_t bat_warned_at_soc = 0xFF; /* 0xFF = not currently warned */
+static struct k_work_delayable bat_warn_work;
+
+static void bat_warn_work_handler(struct k_work *work) {
+    uint8_t soc = zmk_battery_state_of_charge();
+
+    if (zmk_usb_is_powered() || soc > CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL) {
+        return; /* transient sag: the reading recovered */
+    }
+    if (bat_warned_at_soc == 0xFF || soc + 5 <= bat_warned_at_soc) {
+        bat_warned_at_soc = soc;
+        zmk_led_map_show_battery();
+    }
+}
+
+static void led_map_handle_battery_level(uint8_t soc) {
+    if (zmk_usb_is_powered() || soc > CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL) {
+        bat_warned_at_soc = 0xFF;
+        k_work_cancel_delayable(&bat_warn_work);
+        return;
+    }
+    /* Confirm after the next periodic battery sample; scheduling is a no-op
+     * if a confirmation is already pending. */
+    k_work_schedule(&bat_warn_work, K_SECONDS(CONFIG_ZMK_BATTERY_REPORT_INTERVAL + 10));
+}
+#endif
+
 static int led_map_event_listener(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *pos_ev = as_zmk_position_state_changed(eh);
     if (pos_ev != NULL) {
@@ -1039,6 +1078,14 @@ static int led_map_event_listener(const zmk_event_t *eh) {
         return ZMK_EV_EVENT_BUBBLE;
     }
 
+#if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
+    const struct zmk_battery_state_changed *bat_ev = as_zmk_battery_state_changed(eh);
+    if (bat_ev != NULL) {
+        led_map_handle_battery_level(bat_ev->state_of_charge);
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+#endif
+
     const struct zmk_usb_conn_state_changed *usb_ev = as_zmk_usb_conn_state_changed(eh);
     if (usb_ev != NULL) {
         if (usb_ev->conn_state == ZMK_USB_CONN_NONE) {
@@ -1073,6 +1120,10 @@ ZMK_SUBSCRIPTION(led_map, zmk_hid_indicators_changed);
 #endif
 
 ZMK_SUBSCRIPTION(led_map, zmk_usb_conn_state_changed);
+#if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
+ZMK_SUBSCRIPTION(led_map, zmk_battery_state_changed);
+#endif
+
 #if IS_ENABLED(CONFIG_ZMK_BLE)
 ZMK_SUBSCRIPTION(led_map, zmk_ble_active_profile_changed);
 #endif
@@ -1380,6 +1431,10 @@ static int led_map_init(void) {
 
 #if IS_ENABLED(CONFIG_SETTINGS)
     k_work_init_delayable(&led_map_save_work, led_map_save_work_handler);
+#endif
+
+#if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
+    k_work_init_delayable(&bat_warn_work, bat_warn_work_handler);
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)

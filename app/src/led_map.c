@@ -684,10 +684,6 @@ static inline bool lock_indicator_on(uint8_t mask) {
 }
 
 static void render_indicator_leds(void) {
-    if (!lm_state.indicators_on) {
-        return;
-    }
-
 /* Scale an RGB value by indicator brightness percentage */
 #define INDICATOR_SCALE_RGB(rgb_val)                                                               \
     ((struct led_rgb){                                                                             \
@@ -739,6 +735,13 @@ static void render_indicator_leds(void) {
 #endif
             return;
         }
+    }
+
+    /* Everything below is ambient indicator state governed by the
+     * indicators toggle. The battery display above is an explicit request
+     * (key press or low-battery warning) and shows regardless. */
+    if (!lm_state.indicators_on) {
+        return;
     }
 
     /* USB connection animation: sweep in then out, 2 cycles
@@ -954,7 +957,8 @@ static void led_map_tick(struct k_work *work) {
     led_map_update_strip();
 
     /* Re-evaluate after rendering so the timer self-stops once a time-bounded
-     * status (e.g. the BT green flash) ends and nothing else needs LEDs. */
+     * status (e.g. the BT green flash) ends and nothing else needs LEDs.
+     * Already on the low-priority queue, so call directly. */
     led_map_check_timer();
 }
 
@@ -1000,6 +1004,13 @@ static void led_map_set_ext_power(bool on) {
 #endif
 }
 
+/* True while the battery level display (3 flicks) is showing. */
+static bool bat_display_active(void) {
+    return indicator_cache.bat_requested_at > 0 &&
+           k_uptime_get() - indicator_cache.bat_requested_at <
+               3 * CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD;
+}
+
 static void led_map_check_timer(void) {
     bool need_leds;
 
@@ -1010,9 +1021,12 @@ static void led_map_check_timer(void) {
         need_leds = false;
     } else {
         struct zmk_rgb_underglow_render_state ug;
-        bool ug_on = (zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on);
-        need_leds =
-            lm_state.per_key_on || lm_state.indicators_on || ug_on || bt_profile_overlay_active();
+        /* Underglow's on-flag only matters if the board has underglow LEDs;
+         * otherwise it would keep the rail powered with nothing to show. */
+        bool ug_on = UNDERGLOW_COUNT > 0 &&
+                     zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on;
+        need_leds = lm_state.per_key_on || lm_state.indicators_on || ug_on ||
+                    bt_profile_overlay_active() || bat_display_active();
     }
 
     if (need_leds) {
@@ -1022,6 +1036,17 @@ static void led_map_check_timer(void) {
         led_map_stop_timer();
         led_map_set_ext_power(false);
     }
+}
+
+static void led_map_check_timer_work_handler(struct k_work *work) { led_map_check_timer(); }
+
+K_WORK_DEFINE(led_map_check_timer_work, led_map_check_timer_work_handler);
+
+/* Timer start/stop and the ext-power rail are only ever driven from the
+ * low-priority workqueue (this work item and led_map_tick), so events on
+ * other threads can't interleave with a stop in progress. */
+static void led_map_request_timer_check(void) {
+    k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &led_map_check_timer_work);
 }
 
 /* --- Event listeners --- */
@@ -1038,6 +1063,7 @@ static void led_map_check_timer(void) {
  * flicks only if the reading is still low then. A recovery event cancels
  * the pending confirmation. */
 static uint8_t bat_warned_at_soc = 0xFF; /* 0xFF = not currently warned */
+static bool bat_warn_deferred; /* confirmed while idle: show when active */
 static struct k_work_delayable bat_warn_work;
 
 static void bat_warn_work_handler(struct k_work *work) {
@@ -1045,6 +1071,12 @@ static void bat_warn_work_handler(struct k_work *work) {
 
     if (zmk_usb_is_powered() || soc > CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL) {
         return; /* transient sag: the reading recovered */
+    }
+    if (led_map_idle) {
+        /* LEDs are off while idle: don't consume the warning unseen; show
+         * it when the keyboard becomes active again. */
+        bat_warn_deferred = true;
+        return;
     }
     if (bat_warned_at_soc == 0xFF || soc + 5 <= bat_warned_at_soc) {
         bat_warned_at_soc = soc;
@@ -1117,7 +1149,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
         }
         /* The status may need to display while all other LED sources are off:
          * start the render timer if the overlay is now active. */
-        led_map_check_timer();
+        led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
 #endif
@@ -1153,7 +1185,13 @@ static int led_map_event_listener(const zmk_event_t *eh) {
 
     if (as_zmk_activity_state_changed(eh)) {
         led_map_idle = (zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE);
-        led_map_check_timer();
+#if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
+        if (!led_map_idle && bat_warn_deferred) {
+            bat_warn_deferred = false;
+            k_work_schedule(&bat_warn_work, K_NO_WAIT); /* re-check, then show */
+        }
+#endif
+        led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -1200,7 +1238,7 @@ static int led_map_settings_commit(void) {
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
     led_map_ext_power_on = ext_power_get(ext_power_dev) > 0;
 #endif
-    led_map_check_timer();
+    led_map_request_timer_check();
     /* Apply the persisted idle timeout to the core activity subsystem. */
     zmk_activity_set_idle_timeout(
         CLAMP(lm_state.idle_timeout_ms, IDLE_TIMEOUT_MIN_MS, IDLE_TIMEOUT_MAX_MS));
@@ -1243,13 +1281,13 @@ int zmk_led_map_save_now(void) {
 int zmk_led_map_on(void) {
     lm_state.per_key_on = true;
     pk_animation_step = 0;
-    led_map_check_timer();
+    led_map_request_timer_check();
     return led_map_save_state();
 }
 
 int zmk_led_map_off(void) {
     lm_state.per_key_on = false;
-    led_map_check_timer();
+    led_map_request_timer_check();
     return led_map_save_state();
 }
 
@@ -1257,13 +1295,13 @@ int zmk_led_map_toggle(void) { return lm_state.per_key_on ? zmk_led_map_off() : 
 
 int zmk_led_map_indicators_on(void) {
     lm_state.indicators_on = true;
-    led_map_check_timer();
+    led_map_request_timer_check();
     return led_map_save_state();
 }
 
 int zmk_led_map_indicators_off(void) {
     lm_state.indicators_on = false;
-    led_map_check_timer();
+    led_map_request_timer_check();
     return led_map_save_state();
 }
 
@@ -1444,6 +1482,7 @@ int zmk_led_map_change_idle_timeout(int direction) {
 
 int zmk_led_map_show_battery(void) {
     indicator_cache.bat_requested_at = k_uptime_get();
+    led_map_request_timer_check();
     return 0;
 }
 

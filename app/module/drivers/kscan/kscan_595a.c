@@ -400,8 +400,7 @@ static int kscan_595a_init(const struct device *dev) {
 
     /* Register the sense callback once; the interrupt itself is only enabled
      * while in interrupt-wait idle mode (and for System OFF wake). */
-    gpio_init_callback(&data->sense_cb, kscan_595a_sense_irq_handler,
-                       BIT(config->sense_gpio.pin));
+    gpio_init_callback(&data->sense_cb, kscan_595a_sense_irq_handler, BIT(config->sense_gpio.pin));
     gpio_add_callback(config->sense_gpio.port, &data->sense_cb);
 
     return 0;

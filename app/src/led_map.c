@@ -142,8 +142,7 @@ enum per_key_effect {
  * anchored to the animation's start for a deterministic flash count, or raw
  * uptime for free-running blinks. */
 static inline bool flick_phase_on(int64_t t) {
-    return (t % CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD) <
-           (CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD / 2);
+    return (t % CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD) < (CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD / 2);
 }
 
 /* BLE status hues used by the per-key profile overlay. (The dedicated BT
@@ -1084,8 +1083,7 @@ static void led_map_check_timer(void) {
         struct zmk_rgb_underglow_render_state ug;
         /* Underglow's on-flag only matters if the board has underglow LEDs;
          * otherwise it would keep the rail powered with nothing to show. */
-        bool ug_on = UNDERGLOW_COUNT > 0 &&
-                     zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on;
+        bool ug_on = UNDERGLOW_COUNT > 0 && zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on;
         need_leds = lm_state.per_key_on || lm_state.indicators_on || ug_on ||
                     bt_profile_overlay_active() || bat_display_active();
     }
@@ -1130,7 +1128,7 @@ static void led_map_request_timer_check(void) {
  * flicks only if the reading is still low then. A recovery event cancels
  * the pending confirmation. */
 static uint8_t bat_warned_at_soc = 0xFF; /* 0xFF = not currently warned */
-static bool bat_warn_deferred; /* confirmed while idle: show when active */
+static bool bat_warn_deferred;           /* confirmed while idle: show when active */
 static struct k_work_delayable bat_warn_work;
 
 static void bat_warn_work_handler(struct k_work *work) {
@@ -1545,8 +1543,8 @@ int zmk_led_map_change_idle_timeout(int direction) {
     zmk_activity_set_idle_timeout(lm_state.idle_timeout_ms);
 
     /* Map current level to 0-100 for the red->purple adjustment indicator. */
-    uint8_t level = (uint8_t)((t - IDLE_TIMEOUT_MIN_MS) * 100 /
-                              (IDLE_TIMEOUT_MAX_MS - IDLE_TIMEOUT_MIN_MS));
+    uint8_t level =
+        (uint8_t)((t - IDLE_TIMEOUT_MIN_MS) * 100 / (IDLE_TIMEOUT_MAX_MS - IDLE_TIMEOUT_MIN_MS));
     led_map_show_adjust(level);
     return led_map_save_state();
 }

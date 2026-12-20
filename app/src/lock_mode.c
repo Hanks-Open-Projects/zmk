@@ -20,6 +20,11 @@
 #include <zmk/pm.h>
 #include <zmk/kscan_595a.h>
 #include <zmk/lock_mode.h>
+#include <zmk/endpoints.h>
+
+#if IS_ENABLED(CONFIG_ZMK_BLE)
+#include <zmk/ble.h>
+#endif
 
 #if IS_ENABLED(CONFIG_ZMK_LED_MAP)
 #include <zmk/led_map.h>
@@ -74,10 +79,16 @@ int zmk_lock_mode_enter(void) {
         return ret;
     }
 
+    /* Flush pending debounced settings saves so changes made within the last
+     * save-debounce window (60s) survive the power-off. */
 #if IS_ENABLED(CONFIG_ZMK_LED_MAP)
-    /* Flush any pending debounced LED state save so effect/color changes
-     * made within the last save-debounce window survive the power-off. */
-    zmk_led_map_save_now();
+    zmk_led_map_save_now(); /* effect / color / brightness */
+#endif
+#if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#if IS_ENABLED(CONFIG_ZMK_BLE)
+    zmk_ble_save_profile_now(); /* active BLE profile */
+#endif
+    zmk_endpoint_save_preferred_now(); /* USB/BLE output preference */
 #endif
 
     LOG_INF("lock mode: locking");

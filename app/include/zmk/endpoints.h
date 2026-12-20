@@ -74,6 +74,9 @@ enum zmk_transport zmk_endpoint_get_preferred_transport(void);
  */
 int zmk_endpoint_toggle_preferred_transport(void);
 
+/* Write a pending debounced preferred-transport save now (before power-off). */
+int zmk_endpoint_save_preferred_now(void);
+
 /**
  * Gets the endpoint instance that will be preferred if it is connected.
  */

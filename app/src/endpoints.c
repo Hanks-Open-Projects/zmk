@@ -70,6 +70,19 @@ static int endpoints_save_preferred(void) {
 #endif
 }
 
+int zmk_endpoint_save_preferred_now(void) {
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (!k_work_delayable_is_pending(&endpoints_save_work)) {
+        return 0; /* nothing changed since the last save */
+    }
+    k_work_cancel_delayable(&endpoints_save_work);
+    return settings_save_one(SETTING_PREFERRED_TRANSPORT, &preferred_transport,
+                             sizeof(preferred_transport));
+#else
+    return 0;
+#endif
+}
+
 bool zmk_endpoint_instance_eq(struct zmk_endpoint_instance a, struct zmk_endpoint_instance b) {
     if (a.transport != b.transport) {
         return false;

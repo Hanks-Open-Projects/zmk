@@ -15,6 +15,7 @@
 #include <zephyr/settings/settings.h>
 
 #include <zmk/event_manager.h>
+#include <zmk/led_map.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/battery.h>
 #include <zmk/activity.h>

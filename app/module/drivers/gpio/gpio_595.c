@@ -23,8 +23,11 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(gpio_595);
 
-/* Maximum number of shift registers supported (8 x 8 = 64 GPIOs) */
-#define MAX_SHIFT_REGISTERS 8
+/* Maximum number of shift registers supported (4 x 8 = 32 GPIOs). Zephyr's
+ * gpio_port_pins_t / gpio_port_value_t are 32 bits, so larger chains can't be
+ * addressed through the GPIO API (and the per-byte mask shifts below would
+ * shift a 32-bit value by 32+ bits). */
+#define MAX_SHIFT_REGISTERS 4
 
 /** Configuration data */
 struct reg_595_config {

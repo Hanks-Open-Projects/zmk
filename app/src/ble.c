@@ -284,6 +284,18 @@ static int ble_save_profile(void) {
 #endif
 }
 
+int zmk_ble_save_profile_now(void) {
+#if IS_ENABLED(CONFIG_SETTINGS)
+    if (!k_work_delayable_is_pending(&ble_save_work)) {
+        return 0; /* nothing changed since the last save */
+    }
+    k_work_cancel_delayable(&ble_save_work);
+    return settings_save_one("ble/active_profile", &active_profile, sizeof(active_profile));
+#else
+    return 0;
+#endif
+}
+
 int zmk_ble_prof_select(uint8_t index) {
     if (index >= ZMK_BLE_PROFILE_COUNT) {
         return -ERANGE;
@@ -291,6 +303,9 @@ int zmk_ble_prof_select(uint8_t index) {
 
     LOG_DBG("profile %d", index);
     if (active_profile == index) {
+        /* No-op switch, but still notify listeners so status indicators can
+         * replay their feedback for the (unchanged) active profile. */
+        raise_profile_changed_event();
         return 0;
     }
 

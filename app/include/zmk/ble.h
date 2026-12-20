@@ -40,6 +40,9 @@ bool zmk_ble_active_profile_is_open(void);
 bool zmk_ble_active_profile_is_connected(void);
 char *zmk_ble_active_profile_name(void);
 
+/* Write a pending debounced active-profile save now (before power-off). */
+int zmk_ble_save_profile_now(void);
+
 int zmk_ble_unpair_all(void);
 
 int zmk_ble_set_device_name(char *name);

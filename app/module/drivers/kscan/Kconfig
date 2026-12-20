@@ -52,6 +52,7 @@ config ZMK_KSCAN_595A
     bool
     default $(dt_compat_enabled,$(DT_COMPAT_ZMK_KSCAN_595A))
     select GPIO
+    select ZMK_DEBOUNCE
     help
       Kscan driver for 74HC595A shift registers using GPIO bit-banging.
       Compatible with luo_nice60 board interface.
@@ -70,7 +71,7 @@ config ZMK_KSCAN_MATRIX_WAIT_BEFORE_INPUTS
 
 config ZMK_KSCAN_MATRIX_WAIT_BETWEEN_OUTPUTS
     int "Ticks to wait between each output when scanning"
-    default 1 if SOC_RP2040
+    default 1 if SOC_RP2040 || SOC_SERIES_RP2350
     default 0
     help
         When iterating over each output to drive it active, read inputs, then set

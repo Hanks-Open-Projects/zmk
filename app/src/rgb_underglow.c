@@ -419,7 +419,9 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_sat(int direction) {
 struct zmk_led_hsb zmk_rgb_underglow_calc_brt(int direction) {
     struct zmk_led_hsb color = state.color;
 
-    int brt_min = CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP * 3;
+    /* Floor of a few steps, but never above the configured start brightness
+     * (otherwise BRD would brighten a board that starts below the floor). */
+    int brt_min = MIN(CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP * 3, CONFIG_ZMK_RGB_UNDERGLOW_BRT_START);
     int b = color.b + (direction * CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP);
     color.b = CLAMP(b, brt_min, BRT_MAX);
 

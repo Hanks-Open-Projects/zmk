@@ -1450,7 +1450,9 @@ int zmk_led_map_change_sat(int direction) {
 }
 
 int zmk_led_map_change_brt(int direction) {
-    int brt_min = CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP * 3;
+    /* Keep a few steps of floor so the LEDs never dim to nothing, but never
+     * above the configured start brightness (BRD must not brighten). */
+    int brt_min = MIN(CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP * 3, CONFIG_ZMK_LED_MAP_BRT_START);
     int b = (int)lm_state.color.b + (direction * CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP);
     lm_state.color.b = CLAMP(b, brt_min, BRT_MAX);
     led_map_show_adjust(lm_state.color.b);

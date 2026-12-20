@@ -40,6 +40,9 @@ struct kscan_595a_data {
     uint16_t idle_scans;     /* consecutive scans with no key pressed */
     bool waiting;            /* interrupt-wait idle mode: polling stopped */
     uint64_t lock_wake_mask; /* if nonzero, PM suspend drives only these columns LOW */
+    bool enabled;            /* scanning enabled via kscan_595a_enable() */
+    bool suspended;          /* wake interrupt armed for PM suspend / System OFF */
+    bool suspend_aborted;    /* sense went LOW while arming: abort the suspend */
     struct zmk_debounce_state debounce[MAX_COLUMNS];
     struct gpio_callback sense_cb;
 };
@@ -124,7 +127,15 @@ static void kscan_595a_sense_irq_handler(const struct device *gpio, struct gpio_
     struct kscan_595a_data *data = CONTAINER_OF(cb, struct kscan_595a_data, sense_cb);
     const struct kscan_595a_config *config = data->dev->config;
 
+    /* Level-triggered: disable first or it re-fires while the key is held. */
     gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_DISABLE);
+    if (data->suspended) {
+        /* A key went down while arming the suspend wake. Don't schedule a
+         * scan (it would overwrite the wake pattern); let the suspend path
+         * see this and back out instead of powering off with no wake. */
+        data->suspend_aborted = true;
+        return;
+    }
     k_work_schedule(&data->work, K_NO_WAIT);
 }
 
@@ -233,6 +244,7 @@ static int kscan_595a_configure(const struct device *dev, kscan_callback_t callb
 
 static int kscan_595a_enable(const struct device *dev) {
     struct kscan_595a_data *data = dev->data;
+    data->enabled = true;
     k_work_schedule(&data->work, K_MSEC(100));
     return 0;
 }
@@ -241,6 +253,7 @@ static int kscan_595a_disable(const struct device *dev) {
     struct kscan_595a_data *data = dev->data;
     const struct kscan_595a_config *config = dev->config;
 
+    data->enabled = false;
     k_work_cancel_delayable(&data->work);
     if (data->waiting) {
         data->waiting = false;
@@ -263,6 +276,22 @@ static void kscan_595a_setup_pins(const struct device *dev) {
 }
 
 #if IS_ENABLED(CONFIG_PM_DEVICE)
+
+/* How long PM suspend waits for a held wake key to be released. */
+#define SUSPEND_RELEASE_WAIT_MS 100
+
+/* Poll until the sense line reads HIGH (no armed key held) or timeout. */
+static bool kscan_595a_wait_sense_released(const struct device *dev, int timeout_ms) {
+    const struct kscan_595a_config *config = dev->config;
+
+    for (int elapsed = 0; elapsed <= timeout_ms; elapsed++) {
+        if (gpio_pin_get_dt(&config->sense_gpio) != 0) {
+            return true;
+        }
+        k_msleep(1);
+    }
+    return false;
+}
 
 static int kscan_595a_sleep_gpios(const struct device *dev) {
     const struct kscan_595a_config *config = dev->config;
@@ -289,7 +318,9 @@ static int kscan_595a_pm_action(const struct device *dev, enum pm_device_action 
     const struct kscan_595a_config *config = dev->config;
 
     switch (action) {
-    case PM_DEVICE_ACTION_SUSPEND:
+    case PM_DEVICE_ACTION_SUSPEND: {
+        const bool was_enabled = data->enabled;
+
         kscan_595a_disable(dev);
         /* Set outputs LOW so a key press pulls sense LOW: all columns by
          * default (any key wakes), or only the armed lock-wake columns. */
@@ -298,15 +329,38 @@ static int kscan_595a_pm_action(const struct device *dev, enum pm_device_action 
         } else {
             kscan_595a_set_all_outputs_low(dev);
         }
+        /* A wake key that is still held would fire the level interrupt the
+         * moment it is armed, and the handler has to disable it again, which
+         * also clears the nRF SENSE config: System OFF would then have no
+         * wake source. Give a held key a moment, then refuse to suspend. */
+        if (!kscan_595a_wait_sense_released(dev, SUSPEND_RELEASE_WAIT_MS)) {
+            goto abort;
+        }
         /* Keep SER and SCK pulled LOW to preserve shift register state */
         kscan_595a_sleep_gpios(dev);
         /* Configure sense pin interrupt for wake-up from deep sleep.
          * On nRF52, this sets up GPIO SENSE for System OFF wake; the
          * callback is registered permanently at init. */
+        data->suspend_aborted = false;
+        data->suspended = true;
         gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_LEVEL_INACTIVE);
+        if (data->suspend_aborted) {
+            data->suspended = false; /* key pressed while arming */
+            goto abort;
+        }
         return 0;
 
+    abort:
+        /* Back to the state before the suspend attempt. */
+        kscan_595a_setup_pins(dev);
+        if (was_enabled) {
+            kscan_595a_enable(dev);
+        }
+        return -EBUSY;
+    }
+
     case PM_DEVICE_ACTION_RESUME:
+        data->suspended = false;
         gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_DISABLE);
         kscan_595a_setup_pins(dev);
         return kscan_595a_enable(dev);

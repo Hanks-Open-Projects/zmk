@@ -11,6 +11,7 @@
 #include <zephyr/pm/device.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/poweroff.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/logging/log.h>
 
@@ -42,6 +43,8 @@ static const uint64_t lock_wake_mask =
 #define LOCK_JOIN_MS 1500
 /* Poll interval while verifying. */
 #define LOCK_POLL_MS 25
+/* Poll interval while waiting for held wake keys to be released. */
+#define LOCK_RELEASE_POLL_MS 200
 
 static uint8_t lock_locked; /* persisted flag, loaded from settings */
 
@@ -79,7 +82,17 @@ int zmk_lock_mode_enter(void) {
 
     LOG_INF("lock mode: locking");
     zmk_kscan_595a_arm_lock_wake(kscan, lock_wake_mask);
-    return zmk_pm_soft_off(); /* does not return */
+    ret = zmk_pm_soft_off(); /* does not return on success */
+
+    /* Power-off failed: the keyboard keeps running, so it must not stay
+     * locked with an F/J-only wake pattern armed for the next sleep. ZMK's
+     * soft-off can also leave devices suspended on failure, so reboot into
+     * a clean (unlocked) state. */
+    LOG_ERR("lock mode: power-off failed (%d), unlocking and rebooting", ret);
+    zmk_kscan_595a_arm_lock_wake(kscan, 0);
+    lock_save_flag(0);
+    sys_reboot(SYS_REBOOT_COLD);
+    return ret;
 }
 
 /* Failed verification: go straight back to locked System OFF. This runs in
@@ -91,18 +104,33 @@ int zmk_lock_mode_enter(void) {
  * Returns only if the wake source could not be armed; the caller must then
  * fail open (boot normally) rather than power off unwakeable. */
 static int lock_power_off(const struct device *kscan) {
-    int ret;
-
     zmk_kscan_595a_arm_lock_wake(kscan, lock_wake_mask);
 
-    ret = pm_device_action_run(kscan, PM_DEVICE_ACTION_SUSPEND);
-    if (ret < 0 && ret != -EALREADY) {
-        LOG_ERR("lock mode: failed to arm wake source (%d)", ret);
-        return ret;
-    }
+    while (true) {
+        /* A wake key still held would wake the board the instant it powered
+         * off, and the kscan refuses to suspend then (-EBUSY) rather than
+         * lose its wake source. Wait for release here: BLE and USB are not
+         * up yet, so idling in System ON costs only microamps. */
+        uint64_t pressed;
+        while (zmk_kscan_595a_read_snapshot(kscan, &pressed) == 0 &&
+               (pressed & lock_wake_mask) != 0) {
+            if (nrf_power_usbregstatus_vbusdet_get(NRF_POWER)) {
+                return -EAGAIN; /* power connected while waiting: unlock */
+            }
+            k_sleep(K_MSEC(LOCK_RELEASE_POLL_MS));
+        }
 
-    sys_poweroff();
-    return 0; /* not reached */
+        int ret = pm_device_action_run(kscan, PM_DEVICE_ACTION_SUSPEND);
+        if (ret == 0 || ret == -EALREADY) {
+            sys_poweroff();
+        }
+        if (ret != -EBUSY) {
+            LOG_ERR("lock mode: failed to arm wake source (%d)", ret);
+            return ret;
+        }
+        /* A key went down between the release check and the suspend: wait
+         * for it again. */
+    }
 }
 
 /* Runs before BLE / USB / kscan / LED initialization: if the keyboard was
@@ -113,6 +141,13 @@ static int lock_mode_boot_check(void) {
     settings_subsys_init();
     settings_load_subtree("lock_mode");
 
+    /* RESETREAS bits accumulate until cleared, so read and clear them on
+     * every boot (not only locked ones): otherwise an OFF bit left by a
+     * normal sleep wake would make a later reset-button boot look like a
+     * key wake and keep the board locked. */
+    uint32_t reset_reas = nrf_power_resetreas_get(NRF_POWER);
+    nrf_power_resetreas_clear(NRF_POWER, reset_reas);
+
     if (!lock_locked) {
         return 0;
     }
@@ -121,10 +156,8 @@ static int lock_mode_boot_check(void) {
      * the armed wake keys pulling the sense line). Any other boot reason —
      * battery power-on (RESETREAS reads 0 after POR), the reset button,
      * a soft reset after flashing — means deliberate physical access:
-     * force-unlock and boot normally. RESETREAS bits accumulate until
-     * cleared, so clear what we read to keep future decisions accurate. */
-    uint32_t reset_reas = nrf_power_resetreas_get(NRF_POWER);
-    nrf_power_resetreas_clear(NRF_POWER, reset_reas);
+     * force-unlock and boot normally. (reset_reas was read and cleared
+     * above, on every boot.) */
     if ((reset_reas & NRF_POWER_RESETREAS_OFF_MASK) == 0) {
         lock_save_flag(0);
         LOG_INF("lock mode: unlocked by power-on/reset");
@@ -194,8 +227,10 @@ static int lock_mode_boot_check(void) {
     }
 
     if (!unlock) {
-        lock_power_off(kscan); /* returns only if the wake source failed to arm */
-        LOG_WRN("lock mode: failing open");
+        /* Returns only if USB power appeared while waiting for the wake keys
+         * to be released, or if the wake source could not be armed. */
+        lock_power_off(kscan);
+        LOG_WRN("lock mode: could not re-lock, unlocking");
     }
 
     lock_save_flag(0);

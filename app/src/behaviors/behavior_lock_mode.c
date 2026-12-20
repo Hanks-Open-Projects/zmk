@@ -18,12 +18,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
                                      struct zmk_behavior_binding_event event) {
+#if IS_ENABLED(CONFIG_ZMK_KSCAN_595A)
     if (zmk_usb_is_powered()) {
         LOG_INF("lock mode ignored: USB powered");
         return ZMK_BEHAVIOR_OPAQUE;
     }
 
     zmk_lock_mode_enter(); /* does not return on success */
+#else
+    /* No 595A matrix to lock on this device (e.g. the dongle central). The
+     * behavior is GLOBAL, so the press is still relayed to the split
+     * peripherals, which lock themselves. */
+#endif
     return ZMK_BEHAVIOR_OPAQUE;
 }
 

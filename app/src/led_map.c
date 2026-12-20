@@ -58,6 +58,18 @@ static const struct gpio_dt_spec led_rail_gpios[] = {
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
+/*
+ * Host-side indicator state (active layer, BLE profile, HID caps-lock) only
+ * exists on a non-split keyboard or on the split central. On a split peripheral
+ * (e.g. this keyboard driving a dongle) the keymap / BLE-profile / HID-indicator
+ * subsystems are compiled out, so those inputs must be too, or the image fails
+ * to link. Per-key effects still work on the peripheral: it renders from its own
+ * kscan, and led_map effect controls arrive via the GLOBAL led_map behavior
+ * relayed from the central.
+ */
+#define LED_MAP_HAS_HOST_STATE                                                                     \
+    (!IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+
 #if !DT_HAS_COMPAT_STATUS_OKAY(zmk_led_map)
 #error "No zmk,led-map node found in devicetree"
 #endif
@@ -211,7 +223,9 @@ static struct {
  * Blue flashing = open (never bonded, free to pair a new device); green
  * 3 flashes = just connected. Live BLE state is queried at render time; the
  * only cached state is the end of the green "just connected" window. */
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
 static int64_t bt_overlay_green_until;
+#endif
 
 /* --- HSB to RGB conversion --- */
 
@@ -618,7 +632,9 @@ static void render_per_key_leds(void) {
  * (only after a profile change, not on USB) but deliberately NOT on the
  * per-key/indicator toggles: BLE status lights up even on a dark board. */
 static bool bt_profile_overlay_active(void) {
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+    /* BLE profile / endpoint state only exists where the host connection
+     * lives (non-split keyboard or split central). */
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
     if (indicator_cache.bt_changed_at <= 0 ||
         zmk_endpoint_get_selected().transport == ZMK_TRANSPORT_USB) {
         return false;
@@ -641,7 +657,7 @@ static bool bt_profile_overlay_active(void) {
  * Only the active profile's key is shown. Profile index maps directly to key
  * position (0 = leftmost top-row key). */
 static void render_bt_profile_overlay(void) {
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
     if (!bt_profile_overlay_active()) {
         return; /* no status to show; per-key effect runs normally */
     }
@@ -681,10 +697,19 @@ static void render_bt_profile_overlay(void) {
 /* True when a host lock indicator (HID_INDICATOR_* mask) is on for the
  * current endpoint. Lock states only mean something while that host is
  * connected: a BLE host that went away would otherwise leave its last
- * state lit indefinitely. */
+ * state lit indefinitely. On a split peripheral the central relays the
+ * host's indicators and connection state isn't available here, so the
+ * relayed state is shown as-is. */
 static inline bool lock_indicator_on(uint8_t mask) {
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
-    return (indicator_cache.hid_indicators & mask) && zmk_endpoint_is_connected();
+    if (!(indicator_cache.hid_indicators & mask)) {
+        return false;
+    }
+#if LED_MAP_HAS_HOST_STATE
+    return zmk_endpoint_is_connected();
+#else
+    return true;
+#endif
 #else
     return false;
 #endif
@@ -839,9 +864,15 @@ static void render_indicator_leds(void) {
          * Not connected: flick until idle timeout.
          * Suppressed while the per-key profile overlay is showing (redundant).
          * The solid window matches the overlay's green window so the LED does
-         * not pop back on after the overlay's flashes end. */
+         * not pop back on after the overlay's flashes end.
+         * bt_changed_at is only ever set on a non-split keyboard or the split
+         * central (the BLE-profile handler is host-state gated), so on a
+         * peripheral this block is inert and the central-only endpoint lookup
+         * must be compiled out. */
         if (indicator_cache.bt_changed_at > 0 &&
+#if LED_MAP_HAS_HOST_STATE
             zmk_endpoint_get_selected().transport != ZMK_TRANSPORT_USB &&
+#endif
             !bt_profile_overlay_active()) {
             /* Per-profile palette: blue, green, red, yellow, magenta.
              * One entry per profile (ZMK_BLE_PROFILE_COUNT = 5 here). */
@@ -1199,7 +1230,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
     }
 #endif
 
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
     const struct zmk_ble_active_profile_changed *bt_ev = as_zmk_ble_active_profile_changed(eh);
     if (bt_ev != NULL) {
         indicator_cache.bt_profile_index = bt_ev->index;
@@ -1221,12 +1252,14 @@ static int led_map_event_listener(const zmk_event_t *eh) {
     }
 #endif
 
+#if LED_MAP_HAS_HOST_STATE
     const struct zmk_layer_state_changed *layer_ev = as_zmk_layer_state_changed(eh);
     if (layer_ev != NULL) {
         indicator_cache.active_layer = zmk_keymap_highest_layer_active();
         led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
+#endif
 
 #if CONFIG_ZMK_LED_MAP_LOW_BAT_WARN_LEVEL > 0
     const struct zmk_battery_state_changed *bat_ev = as_zmk_battery_state_changed(eh);
@@ -1269,7 +1302,9 @@ static int led_map_event_listener(const zmk_event_t *eh) {
 
 ZMK_LISTENER(led_map, led_map_event_listener);
 ZMK_SUBSCRIPTION(led_map, zmk_position_state_changed);
+#if LED_MAP_HAS_HOST_STATE
 ZMK_SUBSCRIPTION(led_map, zmk_layer_state_changed);
+#endif
 ZMK_SUBSCRIPTION(led_map, zmk_activity_state_changed);
 
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
@@ -1281,7 +1316,7 @@ ZMK_SUBSCRIPTION(led_map, zmk_usb_conn_state_changed);
 ZMK_SUBSCRIPTION(led_map, zmk_battery_state_changed);
 #endif
 
-#if IS_ENABLED(CONFIG_ZMK_BLE)
+#if LED_MAP_HAS_HOST_STATE && IS_ENABLED(CONFIG_ZMK_BLE)
 ZMK_SUBSCRIPTION(led_map, zmk_ble_active_profile_changed);
 #endif
 
@@ -1582,7 +1617,10 @@ static int led_map_init(void) {
     memset(pixels, 0, sizeof(pixels));
     memset(key_states, 0, sizeof(key_states));
 
-    /* Initialize indicator cache */
+    /* Initialize indicator cache. Host-side state (layer / BLE profile /
+     * caps-lock) is only available on a non-split keyboard or the split central;
+     * on a peripheral these stay at their defaults. */
+#if LED_MAP_HAS_HOST_STATE
     indicator_cache.active_layer = zmk_keymap_highest_layer_active();
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
@@ -1597,6 +1635,7 @@ static int led_map_init(void) {
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
     indicator_cache.hid_indicators = zmk_hid_indicators_get_current_profile();
 #endif
+#endif /* LED_MAP_HAS_HOST_STATE */
 
 #if IS_ENABLED(CONFIG_SETTINGS)
     k_work_init_delayable(&led_map_save_work, led_map_save_work_handler);

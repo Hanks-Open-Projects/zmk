@@ -33,8 +33,14 @@
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-#include <drivers/ext_power.h>
-static const struct device *const ext_power_dev = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
+#include <zephyr/drivers/gpio.h>
+/* The LED supply rail is switched directly through the ext-power node's
+ * control GPIOs rather than the ext_power API: that API persists its on/off
+ * state to flash on every change, which suits a user toggle but not the
+ * frequent automatic switching done here (idle, dark pause). */
+#define LED_RAIL_NODE DT_INST(0, zmk_ext_power_generic)
+static const struct gpio_dt_spec led_rail_gpios[] = {
+    DT_FOREACH_PROP_ELEM_SEP(LED_RAIL_NODE, control_gpios, GPIO_DT_SPEC_GET_BY_IDX, (, ))};
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_BLE)
@@ -988,18 +994,12 @@ static void led_map_start_timer(void) {
     }
 }
 
-static bool led_map_ext_power_on;
-
 static void led_map_set_ext_power(bool on) {
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-    if (on == led_map_ext_power_on) {
-        return;
-    }
-    led_map_ext_power_on = on;
-    if (on) {
-        ext_power_enable(ext_power_dev);
-    } else {
-        ext_power_disable(ext_power_dev);
+    /* Written unconditionally (just a register write): the ext-power driver
+     * may restore its own saved state on PM resume behind our back. */
+    for (size_t i = 0; i < ARRAY_SIZE(led_rail_gpios); i++) {
+        gpio_pin_set_dt(&led_rail_gpios[i], on);
     }
 #endif
 }
@@ -1233,11 +1233,6 @@ static int led_map_settings_set(const char *name, size_t len, settings_read_cb r
 }
 
 static int led_map_settings_commit(void) {
-    /* Sync ext_power tracking — ext_power's own settings handler may have
-     * changed the actual state during settings load */
-#if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-    led_map_ext_power_on = ext_power_get(ext_power_dev) > 0;
-#endif
     led_map_request_timer_check();
     /* Apply the persisted idle timeout to the core activity subsystem. */
     zmk_activity_set_idle_timeout(
@@ -1540,9 +1535,11 @@ static int led_map_init(void) {
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-    if (!device_is_ready(ext_power_dev)) {
-        LOG_ERR("Ext power device not ready");
-        return -ENODEV;
+    for (size_t i = 0; i < ARRAY_SIZE(led_rail_gpios); i++) {
+        if (!gpio_is_ready_dt(&led_rail_gpios[i])) {
+            LOG_ERR("LED rail GPIO not ready");
+            return -ENODEV;
+        }
     }
 #endif
 

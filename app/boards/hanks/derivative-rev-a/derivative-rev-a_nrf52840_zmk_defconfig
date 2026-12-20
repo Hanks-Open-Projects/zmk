@@ -24,6 +24,8 @@ CONFIG_FLASH_MAP=y
 
 # Required by ZMK_LED_MAP; underglow LEDs are not populated on this board
 CONFIG_ZMK_RGB_UNDERGLOW=y
+# led_map owns the LED rail; underglow must not switch it (or persist it)
+CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER=n
 
 # Per-key RGB + indicators
 CONFIG_ZMK_LED_MAP=y

@@ -26,7 +26,7 @@
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-#include <drivers/ext_power.h>
+#include <zephyr/drivers/gpio.h>
 #endif
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
@@ -175,10 +175,12 @@ static int lock_mode_boot_check(void) {
     }
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
-    /* Keep the LED rail off while verifying. */
-    const struct device *ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
-    if (device_is_ready(ext_power)) {
-        ext_power_disable(ext_power);
+    /* Keep the LED rail off while verifying. Switched through its control
+     * GPIOs directly: the ext_power API would persist "off" to flash. */
+    static const struct gpio_dt_spec rail[] = {DT_FOREACH_PROP_ELEM_SEP(
+        DT_INST(0, zmk_ext_power_generic), control_gpios, GPIO_DT_SPEC_GET_BY_IDX, (, ))};
+    for (size_t i = 0; i < ARRAY_SIZE(rail); i++) {
+        gpio_pin_set_dt(&rail[i], 0);
     }
 #endif
 

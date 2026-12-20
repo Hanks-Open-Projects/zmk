@@ -37,8 +37,7 @@ enum zmk_derivative_role zmk_derivative_role_get(void) { return current_role; }
 
 #if IS_ENABLED(CONFIG_SETTINGS)
 
-static int role_settings_set(const char *name, size_t len, settings_read_cb read_cb,
-                             void *cb_arg) {
+static int role_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
     if (settings_name_steq(name, "role", NULL)) {
         uint8_t val;
         int rc = read_cb(cb_arg, &val, sizeof(val));

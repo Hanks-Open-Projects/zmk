@@ -67,7 +67,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
  * kscan, and led_map effect controls arrive via the GLOBAL led_map behavior
  * relayed from the central.
  */
-#define LED_MAP_HAS_HOST_STATE                                                                      \
+#define LED_MAP_HAS_HOST_STATE                                                                     \
     (!IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
 
 #if !DT_HAS_COMPAT_STATUS_OKAY(zmk_led_map)

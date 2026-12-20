@@ -190,6 +190,8 @@ struct led_map_state {
 static struct led_map_state lm_state;
 static uint16_t pk_animation_step;
 static bool led_map_idle;
+static bool led_map_dark_paused;   /* rail off: event-driven frame stayed dark */
+static int64_t led_map_dark_since; /* start of the current run of dark frames */
 static int64_t starry_next_trigger;
 
 /* Indicator cached state */
@@ -952,6 +954,62 @@ static void led_map_update_strip(void) {
     }
 }
 
+#if IS_ENABLED(CONFIG_ZMK_LED_MAP_DARK_PAUSE)
+/* A dark frame must outlast one full blink period before pausing, so blink
+ * off-phases (battery flicks, BT status) never cut the rail mid-animation. */
+#define LED_MAP_DARK_PAUSE_MS MAX(1000, CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD)
+
+static bool led_map_frame_is_dark(void) {
+    for (int i = 0; i < TOTAL_LEDS; i++) {
+        if (pixels[i].r | pixels[i].g | pixels[i].b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* True when the frame only changes in response to events: no time-driven
+ * per-key or underglow animation is running. Time-driven effects (breathe,
+ * spectrum, swirl, waves, starry) must keep ticking, so they never pause. */
+static bool led_map_frame_event_driven(void) {
+#if UNDERGLOW_COUNT > 0
+    struct zmk_rgb_underglow_render_state ug;
+    if (zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on) {
+        return false;
+    }
+#endif
+    if (!lm_state.per_key_on) {
+        return true;
+    }
+    switch (lm_state.current_effect) {
+    case PER_KEY_EFFECT_REACTIVE_FADE_FULL:
+    case PER_KEY_EFFECT_REACTIVE_FADE_COOL:
+    case PER_KEY_EFFECT_REACTIVE_FADE_WARM:
+    case PER_KEY_EFFECT_REACTIVE_FADE_SOLID:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Dark pause: WS2812s draw quiescent current even when showing black, so
+ * once an event-driven frame has stayed dark long enough, cut the rail and
+ * stop the tick. Any event that may light something requests a timer
+ * check, which ends the pause (see led_map_check_timer_work_handler). */
+static void led_map_update_dark_pause(void) {
+    if (!led_map_frame_is_dark() || !led_map_frame_event_driven() || zmk_usb_is_powered()) {
+        led_map_dark_since = 0;
+        return;
+    }
+    int64_t now = k_uptime_get();
+    if (led_map_dark_since == 0) {
+        led_map_dark_since = now;
+    } else if (now - led_map_dark_since >= LED_MAP_DARK_PAUSE_MS) {
+        led_map_dark_paused = true;
+    }
+}
+#endif /* IS_ENABLED(CONFIG_ZMK_LED_MAP_DARK_PAUSE) */
+
 static void led_map_tick(struct k_work *work) {
     memset(pixels, 0, sizeof(pixels));
 
@@ -965,6 +1023,9 @@ static void led_map_tick(struct k_work *work) {
     /* Re-evaluate after rendering so the timer self-stops once a time-bounded
      * status (e.g. the BT green flash) ends and nothing else needs LEDs.
      * Already on the low-priority queue, so call directly. */
+#if IS_ENABLED(CONFIG_ZMK_LED_MAP_DARK_PAUSE)
+    led_map_update_dark_pause();
+#endif
     led_map_check_timer();
 }
 
@@ -1017,7 +1078,7 @@ static void led_map_check_timer(void) {
     /* Never stop the timer when USB powered */
     if (zmk_usb_is_powered()) {
         need_leds = true;
-    } else if (led_map_idle) {
+    } else if (led_map_idle || led_map_dark_paused) {
         need_leds = false;
     } else {
         struct zmk_rgb_underglow_render_state ug;
@@ -1038,7 +1099,13 @@ static void led_map_check_timer(void) {
     }
 }
 
-static void led_map_check_timer_work_handler(struct k_work *work) { led_map_check_timer(); }
+static void led_map_check_timer_work_handler(struct k_work *work) {
+    /* Every requested check means something may have changed that needs
+     * showing, so it also ends a dark pause. */
+    led_map_dark_paused = false;
+    led_map_dark_since = 0;
+    led_map_check_timer();
+}
 
 K_WORK_DEFINE(led_map_check_timer_work, led_map_check_timer_work_handler);
 
@@ -1121,6 +1188,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
                 }
             }
         }
+        led_map_request_timer_check(); /* a reactive flash may need the rail */
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -1128,6 +1196,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
     const struct zmk_hid_indicators_changed *ind_ev = as_zmk_hid_indicators_changed(eh);
     if (ind_ev != NULL) {
         indicator_cache.hid_indicators = ind_ev->indicators;
+        led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
 #endif
@@ -1157,6 +1226,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
     const struct zmk_layer_state_changed *layer_ev = as_zmk_layer_state_changed(eh);
     if (layer_ev != NULL) {
         indicator_cache.active_layer = zmk_keymap_highest_layer_active();
+        led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -1180,6 +1250,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
                 indicator_cache.usb_connected_at = k_uptime_get();
             }
         }
+        led_map_request_timer_check();
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -1251,6 +1322,9 @@ static struct k_work_delayable led_map_save_work;
 #endif
 
 static int led_map_save_state(void) {
+    /* Every setting change comes through here; it may need to be shown
+     * (adjustment indicator, new effect), so end any dark pause. */
+    led_map_request_timer_check();
 #if IS_ENABLED(CONFIG_SETTINGS)
     int ret = k_work_reschedule(&led_map_save_work, K_MSEC(CONFIG_ZMK_SETTINGS_SAVE_DEBOUNCE));
     return MIN(ret, 0);

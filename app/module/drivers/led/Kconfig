@@ -42,6 +42,16 @@ config ZMK_LED_MAP_GAMMA_CORRECTION
       same apparent brightness draws less LED current. Disable for raw
       linear output.
 
+config ZMK_LED_MAP_DARK_PAUSE
+    bool "Cut the LED rail while an event-driven frame stays dark"
+    default y
+    help
+      WS2812 LEDs draw quiescent current even when showing black. With a
+      reactive effect (or per-key off), once the whole strip has been dark
+      for over a second, switch the LED rail off and stop rendering until
+      the next key press or status change. Has no effect on time-animated
+      effects or while USB powered.
+
 config ZMK_LED_MAP_LOW_BAT_WARN_LEVEL
     int "Automatic low-battery warning threshold in percent (0 = disabled)"
     range 0 100

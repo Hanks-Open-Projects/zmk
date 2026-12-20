@@ -110,6 +110,34 @@ config ZMK_LED_MAP_CAPS_B
     range 0 255
     default 255
 
+# Num/scroll lock colors apply only when the led-map node defines
+# num-lock-led-index / scroll-lock-led-index.
+config ZMK_LED_MAP_NUM_R
+    int "Num lock indicator red (0-255)"
+    range 0 255
+    default 0
+config ZMK_LED_MAP_NUM_G
+    int "Num lock indicator green (0-255)"
+    range 0 255
+    default 255
+config ZMK_LED_MAP_NUM_B
+    int "Num lock indicator blue (0-255)"
+    range 0 255
+    default 0
+
+config ZMK_LED_MAP_SCROLL_R
+    int "Scroll lock indicator red (0-255)"
+    range 0 255
+    default 255
+config ZMK_LED_MAP_SCROLL_G
+    int "Scroll lock indicator green (0-255)"
+    range 0 255
+    default 128
+config ZMK_LED_MAP_SCROLL_B
+    int "Scroll lock indicator blue (0-255)"
+    range 0 255
+    default 0
+
 config ZMK_LED_MAP_LAYER1_R
     int "Layer 1 indicator red (0-255)"
     range 0 255

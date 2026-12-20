@@ -12,3 +12,9 @@ properties:
     type: int
   layer-status-led-index:
     type: int
+  num-lock-led-index:
+    type: int
+    description: Optional strip index for a num lock indicator (unset = none)
+  scroll-lock-led-index:
+    type: int
+    description: Optional strip index for a scroll lock indicator (unset = none)

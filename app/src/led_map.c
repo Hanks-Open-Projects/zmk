@@ -22,11 +22,13 @@
 #include <zmk/rgb_underglow.h>
 #include <zmk/workqueue.h>
 
+/* HID_INDICATOR_* bitmask values for the host lock states (bit n = LED usage
+ * n + 1). Not the HID usage IDs themselves, which only coincide for num/caps. */
+#include <dt-bindings/zmk/hid_indicators.h>
+
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
 #include <zmk/hid_indicators.h>
 #include <zmk/events/hid_indicators_changed.h>
-#include <dt-bindings/zmk/hid_usage.h>
-#define CAPS_LOCK_BIT HID_USAGE_LED_CAPS_LOCK
 #endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(zmk_ext_power_generic)
@@ -85,6 +87,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define LAYER_LED_INDEX DT_PROP(LED_MAP_NODE, layer_status_led_index)
 #else
 #define LAYER_LED_INDEX -1
+#endif
+
+#if DT_NODE_HAS_PROP(LED_MAP_NODE, num_lock_led_index)
+#define NUM_LED_INDEX DT_PROP(LED_MAP_NODE, num_lock_led_index)
+#else
+#define NUM_LED_INDEX -1
+#endif
+
+#if DT_NODE_HAS_PROP(LED_MAP_NODE, scroll_lock_led_index)
+#define SCROLL_LED_INDEX DT_PROP(LED_MAP_NODE, scroll_lock_led_index)
+#else
+#define SCROLL_LED_INDEX -1
 #endif
 
 /* Per-key effect types */
@@ -173,7 +187,7 @@ static int64_t starry_next_trigger;
 
 /* Indicator cached state */
 static struct {
-    bool caps_lock;
+    uint8_t hid_indicators; /* zmk_hid_indicators_t for the current endpoint */
     uint8_t bt_profile_index;
     bool bt_connected;
     int64_t bt_changed_at;    /* timestamp of last BT profile change */
@@ -656,6 +670,18 @@ static void render_bt_profile_overlay(void) {
 
 /* --- Indicator rendering --- */
 
+/* True when a host lock indicator (HID_INDICATOR_* mask) is on for the
+ * current endpoint. Lock states only mean something while that host is
+ * connected: a BLE host that went away would otherwise leave its last
+ * state lit indefinitely. */
+static inline bool lock_indicator_on(uint8_t mask) {
+#if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
+    return (indicator_cache.hid_indicators & mask) && zmk_endpoint_is_connected();
+#else
+    return false;
+#endif
+}
+
 static void render_indicator_leds(void) {
     if (!lm_state.indicators_on) {
         return;
@@ -751,7 +777,8 @@ static void render_indicator_leds(void) {
         }
     }
 
-    /* Normal indicator rendering (caps lock / adjustment, BT, layer) */
+    /* Normal indicator rendering (caps lock / adjustment, num lock, scroll
+     * lock, BT, layer) */
 
 #if CAPS_LED_INDEX >= 0
     {
@@ -761,7 +788,7 @@ static void render_indicator_leds(void) {
             uint16_t hue = (uint16_t)((uint32_t)indicator_cache.adjust_level * 280 / 100);
             struct zmk_led_hsb hsb = {.h = hue, .s = SAT_MAX, .b = BRT_MAX};
             pixels[CAPS_LED_INDEX] = INDICATOR_SCALE_RGB(hsb_to_rgb(hsb));
-        } else if (indicator_cache.caps_lock) {
+        } else if (lock_indicator_on(HID_INDICATOR_CAPS_LOCK)) {
             struct led_rgb color = {
                 .r = CONFIG_ZMK_LED_MAP_CAPS_R,
                 .g = CONFIG_ZMK_LED_MAP_CAPS_G,
@@ -769,6 +796,28 @@ static void render_indicator_leds(void) {
             };
             pixels[CAPS_LED_INDEX] = INDICATOR_SCALE_RGB(color);
         }
+    }
+#endif
+
+#if NUM_LED_INDEX >= 0
+    if (lock_indicator_on(HID_INDICATOR_NUM_LOCK)) {
+        struct led_rgb color = {
+            .r = CONFIG_ZMK_LED_MAP_NUM_R,
+            .g = CONFIG_ZMK_LED_MAP_NUM_G,
+            .b = CONFIG_ZMK_LED_MAP_NUM_B,
+        };
+        pixels[NUM_LED_INDEX] = INDICATOR_SCALE_RGB(color);
+    }
+#endif
+
+#if SCROLL_LED_INDEX >= 0
+    if (lock_indicator_on(HID_INDICATOR_SCROLL_LOCK)) {
+        struct led_rgb color = {
+            .r = CONFIG_ZMK_LED_MAP_SCROLL_R,
+            .g = CONFIG_ZMK_LED_MAP_SCROLL_G,
+            .b = CONFIG_ZMK_LED_MAP_SCROLL_B,
+        };
+        pixels[SCROLL_LED_INDEX] = INDICATOR_SCALE_RGB(color);
     }
 #endif
 
@@ -1045,7 +1094,7 @@ static int led_map_event_listener(const zmk_event_t *eh) {
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
     const struct zmk_hid_indicators_changed *ind_ev = as_zmk_hid_indicators_changed(eh);
     if (ind_ev != NULL) {
-        indicator_cache.caps_lock = (ind_ev->indicators & CAPS_LOCK_BIT) != 0;
+        indicator_cache.hid_indicators = ind_ev->indicators;
         return ZMK_EV_EVENT_BUBBLE;
     }
 #endif
@@ -1437,8 +1486,7 @@ static int led_map_init(void) {
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
-    zmk_hid_indicators_t indicators = zmk_hid_indicators_get_current_profile();
-    indicator_cache.caps_lock = (indicators & CAPS_LOCK_BIT) != 0;
+    indicator_cache.hid_indicators = zmk_hid_indicators_get_current_profile();
 #endif
 
 #if IS_ENABLED(CONFIG_SETTINGS)

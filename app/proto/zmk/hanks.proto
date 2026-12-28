@@ -1,0 +1,76 @@
+// What this fork adds to ZMK Studio's protocol: the per-key lighting
+// (led_map) and the Bluetooth device name, read and set by a client such as
+// Hanks Keyboard Studio. Handled in app/src/studio/hanks_subsystem.c.
+//
+// A request whose feature the firmware was built without (no led_map, no
+// Bluetooth) is answered with the meta error "RPC not found".
+syntax = "proto3";
+
+package zmk.hanks;
+
+message Request {
+    oneof request_type {
+        bool get_lighting = 1;
+        // Every field is applied: read first, change, send it all back.
+        Lighting set_lighting = 2;
+        bool get_device_name = 3;
+        // Empty: back to the name the firmware was built with.
+        string set_device_name = 4;
+    }
+}
+
+message Response {
+    oneof response_type {
+        LightingInfo get_lighting = 1;
+        // The lighting as it is now, after clamping to the limits.
+        Lighting set_lighting = 2;
+        DeviceName get_device_name = 3;
+        SetDeviceNameResponse set_device_name = 4;
+    }
+}
+
+// The per-key lighting's settings, the ones the led_map key behavior steps
+// through (include/dt-bindings/zmk/led_map.h).
+message Lighting {
+    bool on = 1;
+    bool indicators_on = 2;
+    // An effect number (LED_MAP_EFFECT_*); one out of range leaves it as it is.
+    uint32 effect = 3;
+    uint32 hue = 4;        // 0-359
+    uint32 saturation = 5; // 0-100
+    uint32 brightness = 6; // brightness_min-100
+    uint32 speed = 7;      // 1-speed_max
+    // The lights fade out after this long without a key press.
+    uint32 idle_timeout_ms = 8;
+}
+
+message LightingLimits {
+    uint32 effect_count = 1;
+    uint32 brightness_min = 2;
+    uint32 speed_max = 3;
+    uint32 idle_timeout_min_ms = 4;
+    uint32 idle_timeout_max_ms = 5;
+    uint32 idle_timeout_step_ms = 6;
+    // A change is written to flash this long after the last one; a restart
+    // before that loses it.
+    uint32 save_delay_ms = 7;
+}
+
+message LightingInfo {
+    Lighting state = 1;
+    LightingLimits limits = 2;
+}
+
+message DeviceName {
+    string name = 1;
+    // In bytes of UTF-8.
+    uint32 max_length = 2;
+    string default_name = 3;
+}
+
+enum SetDeviceNameResponse {
+    SET_DEVICE_NAME_RESP_OK = 0;
+    // Too long, or with control characters.
+    SET_DEVICE_NAME_RESP_ERR_INVALID_NAME = 1;
+    SET_DEVICE_NAME_RESP_ERR_GENERIC = 2;
+}

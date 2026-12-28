@@ -1,0 +1,54 @@
+// This fork's copy of studio.proto from the zmk-studio-messages module
+// (west.yml pins its revision), with one more subsystem: hanks (hanks.proto).
+// It is built in place of the module's file (see app/CMakeLists.txt); the
+// other upstream files (core, behaviors, keymap, meta) are used as they are.
+//
+// Keep it the same as upstream's but for the two `hanks` lines. They use
+// field 100 so that a subsystem upstream adds later (6, 7, ...) can't clash.
+// A client that doesn't know field 100 never sends it; firmware without it
+// answers such a request with "RPC not found".
+syntax = "proto3";
+
+package zmk.studio;
+
+import "meta.proto";
+import "core.proto";
+import "behaviors.proto";
+import "keymap.proto";
+import "hanks.proto";
+
+message Request {
+    uint32 request_id = 1;
+
+    oneof subsystem {
+        zmk.core.Request core = 3;
+        zmk.behaviors.Request behaviors = 4;
+        zmk.keymap.Request keymap = 5;
+        zmk.hanks.Request hanks = 100;
+    }
+}
+
+message Response {
+    oneof type {
+        RequestResponse request_response = 1;
+        Notification notification = 2;
+    }
+}
+
+message RequestResponse {
+    uint32 request_id = 1;
+    oneof subsystem {
+        zmk.meta.Response meta = 2;
+        zmk.core.Response core = 3;
+        zmk.behaviors.Response behaviors = 4;
+        zmk.keymap.Response keymap = 5;
+        zmk.hanks.Response hanks = 100;
+    }
+}
+
+message Notification {
+    oneof subsystem {
+        zmk.core.Notification core = 2;
+        zmk.keymap.Notification keymap = 5;
+    }
+}

@@ -1,0 +1,4 @@
+# The longest name a request can carry (63 bytes and the NUL). The firmware's
+# own limit, CONFIG_BT_DEVICE_NAME_MAX, is usually lower and is checked in
+# hanks_subsystem.c.
+zmk.hanks.Request.set_device_name max_size:64

@@ -123,12 +123,25 @@ if (CONFIG_ZMK_STUDIO_RPC)
     # Turn off the default nanopb behavior
   set(NANOPB_GENERATE_CPP_STANDALONE OFF)
 
-  nanopb_generate_cpp(proto_srcs proto_hdrs RELPATH ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/studio.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/meta.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/core.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/behaviors.proto
-                        ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/keymap.proto
+  # The messages: upstream's (the zmk-studio-messages module) with this fork's
+  # own on top (proto/zmk: studio.proto with one more subsystem, hanks.proto).
+  # Both sets are staged into one folder, so that they can import each other;
+  # a fork file replaces the upstream file of the same name.
+  set(studio_msgs_dir ${CMAKE_CURRENT_BINARY_DIR}/studio-messages)
+  file(GLOB upstream_studio_msgs ${ZEPHYR_ZMK_STUDIO_MESSAGES_MODULE_DIR}/proto/zmk/*)
+  file(GLOB fork_studio_msgs ${CMAKE_CURRENT_SOURCE_DIR}/proto/zmk/*)
+  foreach(msg_file ${upstream_studio_msgs} ${fork_studio_msgs})
+    get_filename_component(msg_name ${msg_file} NAME)
+    configure_file(${msg_file} ${studio_msgs_dir}/proto/zmk/${msg_name} COPYONLY)
+  endforeach()
+
+  nanopb_generate_cpp(proto_srcs proto_hdrs RELPATH ${studio_msgs_dir}
+                        ${studio_msgs_dir}/proto/zmk/studio.proto
+                        ${studio_msgs_dir}/proto/zmk/meta.proto
+                        ${studio_msgs_dir}/proto/zmk/core.proto
+                        ${studio_msgs_dir}/proto/zmk/behaviors.proto
+                        ${studio_msgs_dir}/proto/zmk/keymap.proto
+                        ${studio_msgs_dir}/proto/zmk/hanks.proto
   )
 
   target_include_directories(app PUBLIC ${CMAKE_CURRENT_BINARY_DIR})

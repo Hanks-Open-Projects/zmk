@@ -2051,6 +2051,59 @@ int zmk_led_map_change_idle_timeout(int direction) {
     return led_map_save_state();
 }
 
+void zmk_led_map_get_settings(struct zmk_led_map_settings *out) {
+    *out = (struct zmk_led_map_settings){
+        .on = lm_state.per_key_on,
+        .indicators_on = lm_state.indicators_on,
+        .effect = lm_state.current_effect,
+        .hue = lm_state.color.h,
+        .saturation = lm_state.color.s,
+        .brightness = lm_state.color.b,
+        .speed = lm_state.animation_speed,
+        .idle_timeout_ms = lm_state.idle_timeout_ms,
+    };
+}
+
+void zmk_led_map_get_limits(struct zmk_led_map_limits *out) {
+    *out = (struct zmk_led_map_limits){
+        .effect_count = PER_KEY_EFFECT_NUMBER,
+        .brightness_min = color_brt_min(),
+        .speed_max = SPEED_MAX,
+        .idle_timeout_min_ms = IDLE_TIMEOUT_MIN_MS,
+        .idle_timeout_max_ms = IDLE_TIMEOUT_MAX_MS,
+        .idle_timeout_step_ms = IDLE_TIMEOUT_STEP_MS,
+    };
+}
+
+int zmk_led_map_set_settings(const struct zmk_led_map_settings *in) {
+    bool new_effect = in->effect < PER_KEY_EFFECT_NUMBER && in->effect != lm_state.current_effect;
+    bool turned_on = in->on && !lm_state.per_key_on;
+
+    lm_state.per_key_on = in->on;
+    lm_state.indicators_on = in->indicators_on;
+    lm_state.color.h = in->hue % HUE_MAX;
+    lm_state.color.s = MIN(in->saturation, SAT_MAX);
+    lm_state.color.b = CLAMP(in->brightness, color_brt_min(), BRT_MAX);
+    lm_state.animation_speed = CLAMP(in->speed, 1, SPEED_MAX);
+
+    if (new_effect) {
+        lm_state.current_effect = in->effect;
+        memset(key_states, 0, sizeof(key_states));
+        memset(ripples, 0, sizeof(ripples));
+    }
+    if (new_effect || turned_on) {
+        pk_animation_step = 0;
+    }
+
+    uint32_t idle = CLAMP(in->idle_timeout_ms, IDLE_TIMEOUT_MIN_MS, IDLE_TIMEOUT_MAX_MS);
+    if (idle != lm_state.idle_timeout_ms) {
+        lm_state.idle_timeout_ms = idle;
+        zmk_activity_set_idle_timeout(idle);
+    }
+
+    return led_map_save_state();
+}
+
 int zmk_led_map_play_lock_animation(void) {
     led_map_locking = true;
     sys_anim_begin(SYS_ANIM_LOCK);

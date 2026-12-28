@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 int zmk_led_map_on(void);
@@ -26,6 +27,36 @@ int zmk_led_map_change_brt(int direction);
 int zmk_led_map_change_spd(int direction);
 
 int zmk_led_map_change_idle_timeout(int direction);
+
+/* The settings the key behavior steps through, as one value, for a client
+ * that sets them directly (Studio RPC, src/studio/hanks_subsystem.c). */
+struct zmk_led_map_settings {
+    bool on;
+    bool indicators_on;
+    uint8_t effect;
+    uint16_t hue;       /* 0-359 */
+    uint8_t saturation; /* 0-100 */
+    uint8_t brightness; /* brightness_min-100 */
+    uint8_t speed;      /* 1-speed_max */
+    uint32_t idle_timeout_ms;
+};
+
+struct zmk_led_map_limits {
+    uint8_t effect_count;
+    uint8_t brightness_min;
+    uint8_t speed_max;
+    uint32_t idle_timeout_min_ms;
+    uint32_t idle_timeout_max_ms;
+    uint32_t idle_timeout_step_ms;
+};
+
+void zmk_led_map_get_settings(struct zmk_led_map_settings *out);
+void zmk_led_map_get_limits(struct zmk_led_map_limits *out);
+
+/* Apply all of them at once, each clamped to its limits; an effect out of
+ * range leaves the effect as it is. Shows on the keys straight away, without
+ * the setting feedback of the key behavior, and is saved like any change. */
+int zmk_led_map_set_settings(const struct zmk_led_map_settings *in);
 
 int zmk_led_map_show_battery(void);
 

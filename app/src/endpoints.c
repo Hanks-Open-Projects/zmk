@@ -50,14 +50,16 @@ static struct zmk_endpoint_instance current_instance = {};
 
 // Transport to use if multiple endpoints are ready
 static enum zmk_transport preferred_transport = DEFAULT_TRANSPORT;
+/* Only explicit choices go to flash, including when USB connects while
+ * a debounced save is pending. */
+static enum zmk_transport saved_transport = DEFAULT_TRANSPORT;
 
 static void update_current_endpoint(void);
 static bool is_usb_ready(void);
 
 #if IS_ENABLED(CONFIG_SETTINGS)
 static void endpoints_save_preferred_work(struct k_work *work) {
-    settings_save_one(SETTING_PREFERRED_TRANSPORT, &preferred_transport,
-                      sizeof(preferred_transport));
+    settings_save_one(SETTING_PREFERRED_TRANSPORT, &saved_transport, sizeof(saved_transport));
 }
 
 static struct k_work_delayable endpoints_save_work;
@@ -77,8 +79,8 @@ int zmk_endpoint_save_preferred_now(void) {
         return 0; /* nothing changed since the last save */
     }
     k_work_cancel_delayable(&endpoints_save_work);
-    return settings_save_one(SETTING_PREFERRED_TRANSPORT, &preferred_transport,
-                             sizeof(preferred_transport));
+    return settings_save_one(SETTING_PREFERRED_TRANSPORT, &saved_transport,
+                             sizeof(saved_transport));
 #else
     return 0;
 #endif
@@ -141,13 +143,16 @@ int zmk_endpoint_instance_to_index(struct zmk_endpoint_instance endpoint) {
 int zmk_endpoint_set_preferred_transport(enum zmk_transport transport) {
     LOG_DBG("Selected endpoint transport %d", transport);
 
-    if (preferred_transport == transport) {
+    if (preferred_transport == transport && saved_transport == transport) {
         return 0;
     }
 
     preferred_transport = transport;
 
-    endpoints_save_preferred();
+    if (saved_transport != transport) {
+        saved_transport = transport;
+        endpoints_save_preferred();
+    }
 
     update_current_endpoint();
 
@@ -356,7 +361,7 @@ static int endpoint_settings_load_preferred_v1(size_t len, settings_read_cb read
         return len_read;
     }
 
-    preferred_transport = upgrade_transport_v1(value);
+    saved_transport = upgrade_transport_v1(value);
 
     int err = settings_delete(SETTING_PREFERRED_TRANSPORT_V1);
     if (err != 0) {
@@ -364,8 +369,7 @@ static int endpoint_settings_load_preferred_v1(size_t len, settings_read_cb read
         return err;
     }
 
-    err = settings_save_one(SETTING_PREFERRED_TRANSPORT, &preferred_transport,
-                            sizeof(preferred_transport));
+    err = settings_save_one(SETTING_PREFERRED_TRANSPORT, &saved_transport, sizeof(saved_transport));
     if (err == 0) {
         LOG_INF("Upgraded preferred endpoint setting");
     } else {
@@ -379,13 +383,12 @@ static int endpoint_settings_load_preferred_v1(size_t len, settings_read_cb read
  * Loads the SETTING_PREFERRED_TRANSPORT setting.
  */
 static int endpoint_settings_load_preferred_v2(size_t len, settings_read_cb read_cb, void *cb_arg) {
-    if (len != sizeof(preferred_transport)) {
-        LOG_ERR("Invalid zmk_transport size (got %zu expected %zu)", len,
-                sizeof(preferred_transport));
+    if (len != sizeof(saved_transport)) {
+        LOG_ERR("Invalid zmk_transport size (got %zu expected %zu)", len, sizeof(saved_transport));
         return -EINVAL;
     }
 
-    ssize_t len_read = read_cb(cb_arg, &preferred_transport, sizeof(preferred_transport));
+    ssize_t len_read = read_cb(cb_arg, &saved_transport, sizeof(saved_transport));
     if (len_read < 0) {
         LOG_ERR("Failed to read preferred endpoint from settings (err %d)", len_read);
         return len_read;
@@ -410,6 +413,7 @@ static int endpoint_settings_set(const char *name, size_t len, settings_read_cb 
 }
 
 static int endpoint_settings_commit(void) {
+    preferred_transport = saved_transport;
 #if IS_ENABLED(CONFIG_ZMK_USB_PRIORITY)
     /* USB may have connected before settings loaded; the stored preference
      * just overwrote the switch to USB, so apply it again. */

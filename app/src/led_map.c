@@ -1893,15 +1893,84 @@ ZMK_SUBSCRIPTION(led_map, zmk_ble_active_profile_changed);
 /* --- Settings persistence --- */
 
 #if IS_ENABLED(CONFIG_SETTINGS)
+/* The original 12-byte nRF record had no version. Keep that prefix for
+ * migration, but decode flags as bytes so malformed bool values never
+ * reach the renderer. Upgrade on the next normal save, not at boot. */
+#define LED_SETTINGS_VERSION 1
+struct led_settings_record {
+    uint16_t hue;
+    uint8_t saturation;
+    uint8_t brightness;
+    uint8_t effect;
+    uint8_t speed;
+    uint8_t per_key;
+    uint8_t indicators;
+    uint32_t idle_ms;
+    uint8_t version;
+} __packed;
+
+BUILD_ASSERT(offsetof(struct led_settings_record, version) == 12);
+
+static int led_map_write_settings(void) {
+    const struct led_settings_record record = {
+        .version = LED_SETTINGS_VERSION,
+        .hue = lm_state.color.h,
+        .saturation = lm_state.color.s,
+        .brightness = lm_state.color.b,
+        .effect = lm_state.current_effect,
+        .speed = lm_state.animation_speed,
+        .per_key = lm_state.per_key_on,
+        .indicators = lm_state.indicators_on,
+        .idle_ms = lm_state.idle_timeout_ms,
+    };
+    return settings_save_one("led_map/state", &record, sizeof(record));
+}
+
 static int led_map_settings_set(const char *name, size_t len, settings_read_cb read_cb,
                                 void *cb_arg) {
     const char *next;
     if (settings_name_steq(name, "state", &next) && !next) {
-        if (len != sizeof(lm_state)) {
+        struct led_settings_record record = {0};
+        bool legacy = len == offsetof(struct led_settings_record, version);
+        if (!legacy && len != sizeof(record)) {
             return -EINVAL;
         }
-        int rc = read_cb(cb_arg, &lm_state, sizeof(lm_state));
-        return MIN(rc, 0);
+        int rc = read_cb(cb_arg, &record, len);
+        if (rc < 0 || (size_t)rc != len) {
+            return rc < 0 ? rc : -EIO;
+        }
+        if (!legacy && record.version != LED_SETTINGS_VERSION) {
+            return -EINVAL;
+        }
+
+        /* Retain the configured defaults for individual invalid fields. */
+        struct led_map_state state = lm_state;
+        if (record.hue < HUE_MAX) {
+            state.color.h = record.hue;
+        }
+        if (record.saturation <= SAT_MAX) {
+            state.color.s = record.saturation;
+        }
+        if (record.brightness <= BRT_MAX) {
+            state.color.b = record.brightness;
+        }
+        if (record.effect < PER_KEY_EFFECT_NUMBER) {
+            state.current_effect = record.effect;
+        }
+        if (record.speed >= 1 && record.speed <= SPEED_MAX) {
+            state.animation_speed = record.speed;
+        }
+        if (record.per_key <= 1) {
+            state.per_key_on = record.per_key;
+        }
+        if (record.indicators <= 1) {
+            state.indicators_on = record.indicators;
+        }
+        if (record.idle_ms >= IDLE_TIMEOUT_MIN_MS && record.idle_ms <= IDLE_TIMEOUT_MAX_MS) {
+            state.idle_timeout_ms = record.idle_ms;
+        }
+        lm_state = state;
+        return 0;
     }
     return -ENOENT;
 }
@@ -1917,9 +1986,7 @@ static int led_map_settings_commit(void) {
 SETTINGS_STATIC_HANDLER_DEFINE(led_map, "led_map", NULL, led_map_settings_set,
                                led_map_settings_commit, NULL);
 
-static void led_map_save_work_handler(struct k_work *work) {
-    settings_save_one("led_map/state", &lm_state, sizeof(lm_state));
-}
+static void led_map_save_work_handler(struct k_work *work) { led_map_write_settings(); }
 
 static struct k_work_delayable led_map_save_work;
 #endif
@@ -1942,7 +2009,7 @@ int zmk_led_map_save_now(void) {
         return 0; /* nothing changed since the last save */
     }
     k_work_cancel_delayable(&led_map_save_work);
-    return settings_save_one("led_map/state", &lm_state, sizeof(lm_state));
+    return led_map_write_settings();
 #else
     return 0;
 #endif

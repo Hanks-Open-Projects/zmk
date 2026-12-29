@@ -229,8 +229,12 @@ static void kscan_595a_scan(struct k_work *work) {
         data->idle_scans = 0;
         data->waiting = true;
         kscan_595a_set_all_outputs_low(dev);
-        gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_LEVEL_INACTIVE);
-        return;
+        int err = gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_LEVEL_INACTIVE);
+        if (!err) {
+            return;
+        }
+        /* Keep polling and retry on the next idle window. */
+        data->waiting = false;
     }
 
     k_work_schedule(&data->work, K_MSEC(poll_ms));
@@ -262,17 +266,23 @@ static int kscan_595a_disable(const struct device *dev) {
     return 0;
 }
 
-static void kscan_595a_setup_pins(const struct device *dev) {
+static int kscan_595a_setup_pins(const struct device *dev) {
     const struct kscan_595a_config *config = dev->config;
 
     /* Configure SER GPIO (output, start HIGH) */
-    gpio_pin_configure_dt(&config->ser_gpio, GPIO_OUTPUT_HIGH);
+    int err = gpio_pin_configure_dt(&config->ser_gpio, GPIO_OUTPUT_HIGH);
+    if (err) {
+        return err;
+    }
 
     /* Configure SCK GPIO (output, start LOW) */
-    gpio_pin_configure_dt(&config->sck_gpio, GPIO_OUTPUT_LOW);
+    err = gpio_pin_configure_dt(&config->sck_gpio, GPIO_OUTPUT_LOW);
+    if (err) {
+        return err;
+    }
 
     /* Configure SENSE GPIO (input with pull-up) */
-    gpio_pin_configure_dt(&config->sense_gpio, GPIO_INPUT | GPIO_PULL_UP);
+    return gpio_pin_configure_dt(&config->sense_gpio, GPIO_INPUT | GPIO_PULL_UP);
 }
 
 #if IS_ENABLED(CONFIG_PM_DEVICE)
@@ -320,6 +330,8 @@ static int kscan_595a_pm_action(const struct device *dev, enum pm_device_action 
     switch (action) {
     case PM_DEVICE_ACTION_SUSPEND: {
         const bool was_enabled = data->enabled;
+        int err = 0;
+        int restore_err;
 
         kscan_595a_disable(dev);
         /* Set outputs LOW so a key press pulls sense LOW: all columns by
@@ -337,14 +349,17 @@ static int kscan_595a_pm_action(const struct device *dev, enum pm_device_action 
             goto abort;
         }
         /* Keep SER and SCK pulled LOW to preserve shift register state */
-        kscan_595a_sleep_gpios(dev);
+        err = kscan_595a_sleep_gpios(dev);
+        if (err) {
+            goto abort;
+        }
         /* Configure sense pin interrupt for wake-up from deep sleep.
          * On nRF52, this sets up GPIO SENSE for System OFF wake; the
          * callback is registered permanently at init. */
         data->suspend_aborted = false;
         data->suspended = true;
-        gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_LEVEL_INACTIVE);
-        if (data->suspend_aborted) {
+        err = gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_LEVEL_INACTIVE);
+        if (err || data->suspend_aborted) {
             data->suspended = false; /* key pressed while arming */
             goto abort;
         }
@@ -352,18 +367,23 @@ static int kscan_595a_pm_action(const struct device *dev, enum pm_device_action 
 
     abort:
         /* Back to the state before the suspend attempt. */
-        kscan_595a_setup_pins(dev);
+        restore_err = kscan_595a_setup_pins(dev);
+        if (restore_err) {
+            return restore_err;
+        }
         if (was_enabled) {
             kscan_595a_enable(dev);
         }
-        return -EBUSY;
+        /* Only a held wake key should cause the lock verifier to retry. */
+        return err ? -EIO : -EBUSY;
     }
 
-    case PM_DEVICE_ACTION_RESUME:
+    case PM_DEVICE_ACTION_RESUME: {
         data->suspended = false;
         gpio_pin_interrupt_configure_dt(&config->sense_gpio, GPIO_INT_DISABLE);
-        kscan_595a_setup_pins(dev);
-        return kscan_595a_enable(dev);
+        int err = kscan_595a_setup_pins(dev);
+        return err ? err : kscan_595a_enable(dev);
+    }
 
     default:
         return -ENOTSUP;
@@ -396,14 +416,15 @@ static int kscan_595a_init(const struct device *dev) {
     }
 
     k_work_init_delayable(&data->work, kscan_595a_scan);
-    kscan_595a_setup_pins(dev);
+    int err = kscan_595a_setup_pins(dev);
+    if (err) {
+        return err;
+    }
 
     /* Register the sense callback once; the interrupt itself is only enabled
      * while in interrupt-wait idle mode (and for System OFF wake). */
     gpio_init_callback(&data->sense_cb, kscan_595a_sense_irq_handler, BIT(config->sense_gpio.pin));
-    gpio_add_callback(config->sense_gpio.port, &data->sense_cb);
-
-    return 0;
+    return gpio_add_callback(config->sense_gpio.port, &data->sense_cb);
 }
 
 static const struct kscan_driver_api kscan_595a_api = {

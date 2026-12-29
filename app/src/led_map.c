@@ -494,12 +494,11 @@ static void per_key_effect_reactive_fade_solid(void) {
 #define STARRY_FADE_IN_TICKS 10  /* ~500ms linear fade in */
 #define STARRY_FADE_OUT_TICKS 10 /* ~500ms linear fade out */
 
-static void per_key_effect_starry(void) {
+static void per_key_effect_starry(int64_t now) {
     /* Light a random dark key with a random colour every 200-900 ms at the
      * default speed (3); higher speeds light stars more often. Uses the random
      * generator because the 32 kHz cycle counter reads the same several times
      * in a row, which ties the key, colour and retries together. */
-    int64_t now = k_uptime_get();
     if (now >= starry_next_trigger) {
         /* Only start a star on a dark key so a lit one never restarts
          * mid-twinkle; on a busy board give up after a few tries. */
@@ -600,8 +599,7 @@ static void ripple_add(int key) {
     ripple_next = (ripple_next + 1) % RIPPLE_SLOTS;
 }
 
-static void per_key_effect_ripple(void) {
-    int64_t now = k_uptime_get();
+static void per_key_effect_ripple(int64_t now) {
     /* Ring speed in 1/100 key units per ms: 6 keys/s at speed 1 up to
      * 18 keys/s at speed 5. */
     float speed = (300.0f + 300.0f * lm_state.animation_speed) / 1000.0f;
@@ -709,7 +707,7 @@ static bool led_map_effect_event_driven(void) {
     }
 }
 
-static void render_per_key_leds(void) {
+static void render_per_key_leds(int64_t now) {
     if (!lm_state.per_key_on) {
         return;
     }
@@ -772,10 +770,10 @@ static void render_per_key_leds(void) {
         per_key_effect_col_wave(0, 359, -1);
         break;
     case PER_KEY_EFFECT_STARRY:
-        per_key_effect_starry();
+        per_key_effect_starry(now);
         break;
     case PER_KEY_EFFECT_RIPPLE:
-        per_key_effect_ripple();
+        per_key_effect_ripple(now);
         break;
     default:
         break;
@@ -889,8 +887,8 @@ static int sys_anim_duration(void) {
                                        : 0;
 }
 
-static bool sys_anim_active(void) {
-    return sys_anim != SYS_ANIM_NONE && k_uptime_get() - sys_anim_start < sys_anim_duration();
+static bool sys_anim_active(int64_t now) {
+    return sys_anim != SYS_ANIM_NONE && now - sys_anim_start < sys_anim_duration();
 }
 
 static void sys_anim_begin(enum sys_anim anim) {
@@ -901,11 +899,11 @@ static void sys_anim_begin(enum sys_anim anim) {
 /* Unlock: a green ring expands from the board centre past the edges.
  * Lock: the whole board goes dark and a red ring closes in on the centre.
  * Both fade as they go. Shown regardless of the per-key/indicator toggles. */
-static void render_sys_anim(void) {
-    if (!sys_anim_active()) {
+static void render_sys_anim(int64_t now) {
+    if (!sys_anim_active(now)) {
         return;
     }
-    float t = (float)(k_uptime_get() - sys_anim_start) / sys_anim_duration();
+    float t = (float)(now - sys_anim_start) / sys_anim_duration();
     const float width = 150.0f;
     float span = board_radius + width;
     float radius;
@@ -935,12 +933,12 @@ static void render_sys_anim(void) {
 
 /* --- Setting feedback --- */
 
-static bool setting_keys_active(void) {
-    return setting_keys_at > 0 && k_uptime_get() - setting_keys_at < SETTING_FEEDBACK_MS;
+static bool setting_keys_active(int64_t now) {
+    return setting_keys_at > 0 && now - setting_keys_at < SETTING_FEEDBACK_MS;
 }
 
-static bool setting_row_active(void) {
-    return setting_row_at > 0 && k_uptime_get() - setting_row_at < SETTING_FEEDBACK_MS;
+static bool setting_row_active(int64_t now) {
+    return setting_row_at > 0 && now - setting_row_at < SETTING_FEEDBACK_MS;
 }
 
 static int color_brt_min(void) {
@@ -1053,11 +1051,11 @@ static void render_sub_effect_row(int64_t elapsed, uint8_t pct) {
  * bar in that colour, speed and idle timeout are white bars, and a sub-effect
  * shows its colours.
  * Blinks twice when the setting can't go any further. */
-static void render_setting_row(void) {
-    if (!setting_row_active()) {
+static void render_setting_row(int64_t now) {
+    if (!setting_row_active(now)) {
         return;
     }
-    int64_t elapsed = k_uptime_get() - setting_row_at;
+    int64_t elapsed = now - setting_row_at;
     int64_t phase = elapsed / SETTING_LIMIT_BLINK_MS;
     int row_len = per_key_row_sizes[0];
     uint8_t pct = setting_feedback_pct();
@@ -1093,8 +1091,8 @@ static void render_setting_row(void) {
     }
 }
 
-static void render_setting_keys(void) {
-    if (!setting_keys_active()) {
+static void render_setting_keys(int64_t now) {
+    if (!setting_keys_active(now)) {
         return;
     }
     uint8_t pct = setting_feedback_pct();
@@ -1121,34 +1119,44 @@ static void setting_row_show(enum setting_row setting, bool at_limit) {
 /* Length of the "just connected" and on-wire feedback: 3 blink periods. */
 #define BT_STATUS_FEEDBACK_MS (3 * CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD)
 
-/* True while the top row shows the BLE profile status: the cyan "just
- * connected" window, or for as long as the profile is not connected. The top
- * row is blanked and the indicator LEDs stay dark meanwhile, and the render
- * timer is kept alive via led_map_check_timer(). Only after a profile change
- * and not on USB, but deliberately NOT gated on the per-key/indicator toggles:
- * BLE status lights up even on a dark board. */
-static bool bt_profile_overlay_active(void) {
-#if IS_ENABLED(CONFIG_ZMK_BLE)
-    if (indicator_cache.bt_changed_at <= 0 ||
-        zmk_endpoint_get_selected().transport == ZMK_TRANSPORT_USB) {
-        return false;
-    }
-    /* Queried live so state restored by settings load after init, or changed
-     * without an event, is never stale. */
-    return bt_overlay_connected_until > k_uptime_get() || !zmk_ble_active_profile_is_connected();
-#else
-    return false;
-#endif
-}
+/* The renderer and its timer decision share one view of the endpoint.
+ * Query BLE by the captured index so a profile switch cannot mix two keys. */
+struct led_frame {
+    int64_t now;
+    int64_t bt_start;
+    bool usb_powered;
+    bool host_connected;
+    bool bt_overlay;
+    bool bt_on_wire;
+    uint8_t profile;
+    uint16_t bt_hue;
+};
 
-/* True while showing a BLE profile change made with a key press during USB
- * output: the output stays on USB (indicator LEDs hold the USB green) and only
- * the profile behind it changed (its key flashes 3 times). Ends early if the
- * output leaves USB, where the regular BLE status takes over. */
-static bool bt_on_wire_active(void) {
-    return indicator_cache.bt_on_wire_at > 0 &&
-           k_uptime_get() - indicator_cache.bt_on_wire_at < BT_STATUS_FEEDBACK_MS &&
-           zmk_endpoint_get_selected().transport == ZMK_TRANSPORT_USB;
+static struct led_frame capture_frame(void) {
+    enum zmk_transport transport = zmk_endpoint_get_selected().transport;
+    struct led_frame frame = {
+        .now = k_uptime_get(),
+        .usb_powered = zmk_usb_is_powered(),
+        .host_connected = transport != ZMK_TRANSPORT_NONE,
+    };
+#if IS_ENABLED(CONFIG_ZMK_BLE)
+    bool wired = transport == ZMK_TRANSPORT_USB;
+    frame.bt_start = wired ? indicator_cache.bt_on_wire_at : indicator_cache.bt_changed_at;
+    if (frame.bt_start <= 0 || (wired && frame.now - frame.bt_start >= BT_STATUS_FEEDBACK_MS)) {
+        return frame;
+    }
+
+    frame.profile = zmk_ble_active_profile_index();
+    bool connected = zmk_ble_profile_is_connected(frame.profile);
+    frame.bt_on_wire = wired;
+    /* BLE status stays visible while waiting, even with per-key LEDs off.
+     * On USB, only a manual profile key requests three flashes. */
+    frame.bt_overlay = !wired && (bt_overlay_connected_until > frame.now || !connected);
+    frame.bt_hue = connected                                ? BT_HUE_CONNECTED
+                   : zmk_ble_profile_is_open(frame.profile) ? BT_HUE_OPEN
+                                                            : BT_HUE_AWAY;
+#endif
+    return frame;
 }
 
 /* Overlay the active BLE profile's status onto its top-row key:
@@ -1159,13 +1167,14 @@ static bool bt_on_wire_active(void) {
  * device connects or the keyboard goes idle.
  * Only the active profile's key is shown. Profile index maps directly to key
  * position (0 = leftmost top-row key). */
-static void render_bt_profile_overlay(void) {
+static void render_bt_profile_overlay(const struct led_frame *frame) {
+    int64_t now = frame->now;
 #if IS_ENABLED(CONFIG_ZMK_BLE)
-    bool on_wire = bt_on_wire_active();
-    if (!on_wire && !bt_profile_overlay_active()) {
+    bool on_wire = frame->bt_on_wire;
+    if (!on_wire && !frame->bt_overlay) {
         return; /* no status to show; per-key effect runs normally */
     }
-    if (!on_wire && setting_row_active() && setting_row_at > indicator_cache.bt_changed_at) {
+    if (!on_wire && setting_row_active(now) && setting_row_at > frame->bt_start) {
         return; /* waiting for a device must not hide a setting changed since */
     }
 
@@ -1178,7 +1187,7 @@ static void render_bt_profile_overlay(void) {
         }
     }
 
-    uint8_t p = zmk_ble_active_profile_index();
+    uint8_t p = frame->profile;
     if (p >= BT_STATUS_ROW_KEYS) {
         return; /* profile has no key on the top row */
     }
@@ -1190,13 +1199,9 @@ static void render_bt_profile_overlay(void) {
     /* Blink phase is anchored to the profile-change timestamp (like the
      * battery display) so the cyan window renders exactly 3 clean flashes
      * no matter when the connect lands. */
-    int64_t now = k_uptime_get();
-    int64_t start = on_wire ? indicator_cache.bt_on_wire_at : indicator_cache.bt_changed_at;
-    if (flick_phase_on(now - start)) {
-        uint16_t hue = zmk_ble_active_profile_is_connected() ? BT_HUE_CONNECTED
-                       : zmk_ble_active_profile_is_open()    ? BT_HUE_OPEN
-                                                             : BT_HUE_AWAY;
-        struct zmk_led_hsb hsb = {.h = hue, .s = SAT_MAX, .b = CONFIG_ZMK_LED_MAP_PER_KEY_BRT_MAX};
+    if (flick_phase_on(now - frame->bt_start)) {
+        struct zmk_led_hsb hsb = {
+            .h = frame->bt_hue, .s = SAT_MAX, .b = CONFIG_ZMK_LED_MAP_PER_KEY_BRT_MAX};
         pixels[led_idx] = hsb_to_rgb(hsb);
     }
 #endif
@@ -1211,23 +1216,24 @@ static void render_bt_profile_overlay(void) {
 #define DENIED_PERIOD_MS 400
 #define DENIED_MS (3 * DENIED_PERIOD_MS)
 
-static bool denied_active(void) {
-    return indicator_cache.denied_at > 0 && k_uptime_get() - indicator_cache.denied_at < DENIED_MS;
+static bool denied_active(int64_t now) {
+    return indicator_cache.denied_at > 0 && now - indicator_cache.denied_at < DENIED_MS;
 }
 
 /* True when a host lock indicator (HID_INDICATOR_* mask) is on for the
  * current endpoint. Lock states only mean something while that host is
  * connected: a BLE host that went away would otherwise leave its last
  * state lit indefinitely. */
-static inline bool lock_indicator_on(uint8_t mask) {
+static inline bool lock_indicator_on(const struct led_frame *frame, uint8_t mask) {
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
-    return (indicator_cache.hid_indicators & mask) && zmk_endpoint_is_connected();
+    return (indicator_cache.hid_indicators & mask) && frame->host_connected;
 #else
     return false;
 #endif
 }
 
-static void render_indicator_leds(void) {
+static void render_indicator_leds(const struct led_frame *frame) {
+    int64_t now = frame->now;
 /* Scale an RGB value by indicator brightness percentage */
 #define INDICATOR_SCALE_RGB(rgb_val)                                                               \
     ((struct led_rgb){                                                                             \
@@ -1238,10 +1244,9 @@ static void render_indicator_leds(void) {
 
     /* Refused key press: exclusive control of the indicator LEDs, and shown
      * regardless of the indicators toggle since a key press asked for it. */
-    if (denied_active()) {
+    if (denied_active(now)) {
         struct led_rgb red = {0};
-        if ((k_uptime_get() - indicator_cache.denied_at) % DENIED_PERIOD_MS <
-            DENIED_PERIOD_MS / 2) {
+        if ((now - indicator_cache.denied_at) % DENIED_PERIOD_MS < DENIED_PERIOD_MS / 2) {
             red.r = 255;
         }
 #if CAPS_LED_INDEX >= 0
@@ -1259,7 +1264,7 @@ static void render_indicator_leds(void) {
     /* Battery display takes exclusive control of indicator LEDs.
      * Flick 3 times then off. During off phase, indicator LEDs are black. */
     {
-        int64_t bat_elapsed = k_uptime_get() - indicator_cache.bat_requested_at;
+        int64_t bat_elapsed = now - indicator_cache.bat_requested_at;
         int period = CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD;
         int total_duration = 3 * period;
 
@@ -1303,7 +1308,7 @@ static void render_indicator_leds(void) {
 
     /* BLE profile switched while on USB: steady USB green says the output is
      * still wired while the profile's own key flashes its status. */
-    if (bt_on_wire_active()) {
+    if (frame->bt_on_wire) {
         struct led_rgb green = {.r = 0, .g = 255, .b = 0};
 #if CAPS_LED_INDEX >= 0
         pixels[CAPS_LED_INDEX] = INDICATOR_SCALE_RGB(green);
@@ -1321,7 +1326,7 @@ static void render_indicator_leds(void) {
      * indicators toggle. The battery display above is an explicit request
      * (key press or low-battery warning) and shows regardless. The indicator
      * LEDs also stay dark while the top row shows the BLE profile status. */
-    if (!lm_state.indicators_on || bt_profile_overlay_active()) {
+    if (!lm_state.indicators_on || frame->bt_overlay) {
         return;
     }
 
@@ -1334,7 +1339,7 @@ static void render_indicator_leds(void) {
      * Step 4: LED 2
      */
     {
-        int64_t usb_elapsed = k_uptime_get() - indicator_cache.usb_connected_at;
+        int64_t usb_elapsed = now - indicator_cache.usb_connected_at;
         int period = 125;
         int steps_per_cycle = 5;
         int total_duration = steps_per_cycle * period;
@@ -1365,7 +1370,7 @@ static void render_indicator_leds(void) {
     /* Normal indicator rendering (caps lock, num lock, scroll lock, layer) */
 
 #if CAPS_LED_INDEX >= 0
-    if (lock_indicator_on(HID_INDICATOR_CAPS_LOCK)) {
+    if (lock_indicator_on(frame, HID_INDICATOR_CAPS_LOCK)) {
         struct led_rgb color = {
             .r = CONFIG_ZMK_LED_MAP_CAPS_R,
             .g = CONFIG_ZMK_LED_MAP_CAPS_G,
@@ -1376,7 +1381,7 @@ static void render_indicator_leds(void) {
 #endif
 
 #if NUM_LED_INDEX >= 0
-    if (lock_indicator_on(HID_INDICATOR_NUM_LOCK)) {
+    if (lock_indicator_on(frame, HID_INDICATOR_NUM_LOCK)) {
         struct led_rgb color = {
             .r = CONFIG_ZMK_LED_MAP_NUM_R,
             .g = CONFIG_ZMK_LED_MAP_NUM_G,
@@ -1387,7 +1392,7 @@ static void render_indicator_leds(void) {
 #endif
 
 #if SCROLL_LED_INDEX >= 0
-    if (lock_indicator_on(HID_INDICATOR_SCROLL_LOCK)) {
+    if (lock_indicator_on(frame, HID_INDICATOR_SCROLL_LOCK)) {
         struct led_rgb color = {
             .r = CONFIG_ZMK_LED_MAP_SCROLL_R,
             .g = CONFIG_ZMK_LED_MAP_SCROLL_G,
@@ -1411,7 +1416,7 @@ static void render_indicator_leds(void) {
 
 static bool led_map_timer_running;
 
-static void led_map_check_timer(void);
+static void led_map_check_timer(const struct led_frame *frame);
 
 /* Last frame actually transmitted to the strip. WS2812 LEDs latch their last
  * value, so identical frames (solid effect, blink off-phases, all-off on USB)
@@ -1496,12 +1501,12 @@ static bool led_map_frame_is_dark(void) {
  * once an event-driven frame has stayed dark long enough, cut the rail and
  * stop the tick. Any event that may light something requests a timer
  * check, which ends the pause (see led_map_check_timer_work_handler). */
-static void led_map_update_dark_pause(void) {
-    if (!led_map_frame_is_dark() || !led_map_frame_event_driven() || zmk_usb_is_powered()) {
+static void led_map_update_dark_pause(const struct led_frame *frame) {
+    int64_t now = frame->now;
+    if (!led_map_frame_is_dark() || !led_map_frame_event_driven() || frame->usb_powered) {
         led_map_dark_since = 0;
         return;
     }
-    int64_t now = k_uptime_get();
     if (led_map_dark_since == 0) {
         led_map_dark_since = now;
     } else if (now - led_map_dark_since >= LED_MAP_DARK_PAUSE_MS) {
@@ -1511,21 +1516,21 @@ static void led_map_update_dark_pause(void) {
 #endif /* IS_ENABLED(CONFIG_ZMK_LED_MAP_DARK_PAUSE) */
 
 /* True while the fade-out after going idle is still running. */
-static bool idle_fade_active(void) {
+static bool idle_fade_active(int64_t now) {
     return CONFIG_ZMK_LED_MAP_IDLE_FADE_MS > 0 && led_map_idle && idle_fade_start > 0 &&
-           k_uptime_get() - idle_fade_start < CONFIG_ZMK_LED_MAP_IDLE_FADE_MS;
+           now - idle_fade_start < CONFIG_ZMK_LED_MAP_IDLE_FADE_MS;
 }
 
 /* Whole-frame brightness 0-255 for the idle fade-out and the wake fade-in.
  * Applied to the linear frame, so with gamma correction the fade is
  * perceptually even. Never dims while USB powered (LEDs stay on then). */
-static uint8_t frame_dim_level(void) {
-    if (zmk_usb_is_powered()) {
+static uint8_t frame_dim_level(const struct led_frame *frame) {
+    int64_t now = frame->now;
+    if (frame->usb_powered) {
         return 255;
     }
-    int64_t now = k_uptime_get();
     if (led_map_idle) {
-        if (!idle_fade_active()) {
+        if (!idle_fade_active(now)) {
             return 0;
         }
         return (uint8_t)(255 - 255 * (now - idle_fade_start) / CONFIG_ZMK_LED_MAP_IDLE_FADE_MS);
@@ -1541,22 +1546,24 @@ static uint8_t frame_dim_level(void) {
 }
 
 static void led_map_tick(struct k_work *work) {
+    const struct led_frame frame = capture_frame();
+    int64_t now = frame.now;
     memset(pixels, 0, sizeof(pixels));
 
     render_underglow_leds();
-    render_per_key_leds();
-    render_setting_row();
-    render_setting_keys();
-    render_bt_profile_overlay();
-    render_indicator_leds();
-    render_sys_anim();
+    render_per_key_leds(now);
+    render_setting_row(now);
+    render_setting_keys(now);
+    render_bt_profile_overlay(&frame);
+    render_indicator_leds(&frame);
+    render_sys_anim(now);
 
-    if (led_map_locking && !sys_anim_active()) {
+    if (led_map_locking && !sys_anim_active(now)) {
         /* Lock animation finished: stay dark until the power-off. */
         memset(pixels, 0, sizeof(pixels));
     }
 
-    uint8_t dim = frame_dim_level();
+    uint8_t dim = frame_dim_level(&frame);
     if (dim < 255) {
         for (int i = 0; i < TOTAL_LEDS; i++) {
             pixels[i].r = (uint8_t)((uint16_t)pixels[i].r * dim / 255);
@@ -1571,9 +1578,9 @@ static void led_map_tick(struct k_work *work) {
      * status (e.g. the BT cyan flash) ends and nothing else needs LEDs.
      * Already on the low-priority queue, so call directly. */
 #if IS_ENABLED(CONFIG_ZMK_LED_MAP_DARK_PAUSE)
-    led_map_update_dark_pause();
+    led_map_update_dark_pause(&frame);
 #endif
-    led_map_check_timer();
+    led_map_check_timer(&frame);
 }
 
 K_WORK_DEFINE(led_map_tick_work, led_map_tick);
@@ -1613,22 +1620,22 @@ static void led_map_set_ext_power(bool on) {
 }
 
 /* True while the battery level display (3 flicks) is showing. */
-static bool bat_display_active(void) {
+static bool bat_display_active(int64_t now) {
     return indicator_cache.bat_requested_at > 0 &&
-           k_uptime_get() - indicator_cache.bat_requested_at <
-               3 * CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD;
+           now - indicator_cache.bat_requested_at < 3 * CONFIG_ZMK_LED_MAP_BAT_FLICK_PERIOD;
 }
 
-static void led_map_check_timer(void) {
+static void led_map_check_timer(const struct led_frame *frame) {
+    int64_t now = frame->now;
     bool need_leds;
 
     /* Never stop the timer when USB powered */
-    if (zmk_usb_is_powered()) {
+    if (frame->usb_powered) {
         need_leds = true;
-    } else if (sys_anim_active() || led_map_locking) {
+    } else if (sys_anim_active(now) || led_map_locking) {
         need_leds = true; /* lock/unlock animation, or dark until power-off */
     } else if (led_map_idle) {
-        need_leds = idle_fade_active(); /* keep rendering while fading out */
+        need_leds = idle_fade_active(now); /* keep rendering while fading out */
     } else if (led_map_dark_paused) {
         need_leds = false;
     } else {
@@ -1636,9 +1643,9 @@ static void led_map_check_timer(void) {
         /* Underglow's on-flag only matters if the board has underglow LEDs;
          * otherwise it would keep the rail powered with nothing to show. */
         bool ug_on = UNDERGLOW_COUNT > 0 && zmk_rgb_underglow_get_render_state(&ug) == 0 && ug.on;
-        need_leds = lm_state.per_key_on || lm_state.indicators_on || ug_on ||
-                    bt_profile_overlay_active() || bat_display_active() || denied_active() ||
-                    setting_row_active() || setting_keys_active();
+        need_leds = lm_state.per_key_on || lm_state.indicators_on || ug_on || frame->bt_overlay ||
+                    bat_display_active(now) || denied_active(now) || setting_row_active(now) ||
+                    setting_keys_active(now);
     }
 
     if (need_leds) {
@@ -1651,11 +1658,12 @@ static void led_map_check_timer(void) {
 }
 
 static void led_map_check_timer_work_handler(struct k_work *work) {
+    const struct led_frame frame = capture_frame();
     /* Every requested check means something may have changed that needs
      * showing, so it also ends a dark pause. */
     led_map_dark_paused = false;
     led_map_dark_since = 0;
-    led_map_check_timer();
+    led_map_check_timer(&frame);
 }
 
 K_WORK_DEFINE(led_map_check_timer_work, led_map_check_timer_work_handler);

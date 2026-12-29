@@ -95,7 +95,7 @@ static const struct behavior_parameter_metadata metadata = {
 static int profile_selected(int err) {
 #if IS_ENABLED(CONFIG_ZMK_LED_MAP)
     if (err >= 0) {
-        zmk_led_map_show_profile_selected();
+        zmk_led_map_show_profile_selected(false);
     }
 #endif
     return err;
@@ -112,6 +112,12 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
     case BT_PRV_CMD:
         return profile_selected(zmk_ble_prof_prev());
     case BT_SEL_CMD:
+#if IS_ENABLED(CONFIG_ZMK_LED_MAP)
+        /* Replay the key feedback without publishing a fictitious profile change. */
+        if (binding->param2 == zmk_ble_active_profile_index()) {
+            return zmk_led_map_show_profile_selected(true);
+        }
+#endif
         return profile_selected(zmk_ble_prof_select(binding->param2));
     case BT_CLR_ALL_CMD:
         zmk_ble_clear_all_bonds();

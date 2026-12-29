@@ -1730,7 +1730,7 @@ static void bt_status_feedback_start(void) {
 
     /* Per-key profile overlay: (re)start the cyan "connected" window on
      * any profile event while connected — a switch, a fresh connect, or a
-     * same-profile re-select (feedback replay). The blue and amber states
+     * same-profile feedback request. The blue and amber states
      * need no bookkeeping here (queried live at render time). Anchored
      * to bt_changed_at, which also anchors the blink phase. */
     bt_overlay_connected_until = zmk_ble_active_profile_is_connected()
@@ -2139,9 +2139,14 @@ int zmk_led_map_show_denied(void) {
     return 0;
 }
 
-int zmk_led_map_show_profile_selected(void) {
+int zmk_led_map_show_profile_selected(bool reselected) {
     if (zmk_endpoint_get_selected().transport != ZMK_TRANSPORT_USB) {
-        return 0; /* on BLE the profile event shows the status */
+#if IS_ENABLED(CONFIG_ZMK_BLE)
+        if (reselected) {
+            bt_status_feedback_start();
+        }
+#endif
+        return 0;
     }
     indicator_cache.denied_at = 0;
     indicator_cache.bt_on_wire_at = k_uptime_get();

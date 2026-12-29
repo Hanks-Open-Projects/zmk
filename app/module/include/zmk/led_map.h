@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 int zmk_led_map_on(void);
@@ -39,8 +40,8 @@ int zmk_led_map_show_denied(void);
 
 /* Call after a key press selected or cleared a BLE profile. While the output is on USB,
  * shows the USB green on the indicator LEDs and flashes the profile's key;
- * does nothing on BLE, where the profile change shows itself. */
-int zmk_led_map_show_profile_selected(void);
+ * on BLE only a re-selection needs explicit feedback. */
+int zmk_led_map_show_profile_selected(bool reselected);
 
 /* Play the lock animation (the board ends dark and stays dark). Returns its
  * duration in ms so a power-off path can wait for it to finish. */

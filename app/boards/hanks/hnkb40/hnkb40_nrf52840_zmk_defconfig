@@ -46,3 +46,6 @@ CONFIG_ZMK_STUDIO=y
 CONFIG_ZMK_SLEEP=y
 
 # Note: Using zmk,kscan-595a driver with GPIO bit-banging (luo_nice60 compatible)
+
+# Allow all six shift registers to report changes in one scan.
+CONFIG_ZMK_KSCAN_EVENT_QUEUE_SIZE=48
